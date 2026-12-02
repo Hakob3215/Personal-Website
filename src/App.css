@@ -62,6 +62,11 @@
   gap: 20px;
 }
 
+.mobile-only,
+.mobile-nav-controls {
+  display: none;
+}
+
 .nav-cta {
   padding: 7px 14px;
   border-radius: 999px;
@@ -476,8 +481,25 @@
     overflow: hidden;
   }
 
-  .nav-links {
+  .nav-links,
+  .desktop-only,
+  .stage-controls {
     display: none;
+  }
+
+  .mobile-only {
+    display: inline-block;
+  }
+
+  .mobile-nav-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .mobile-nav-controls .nav-btn:disabled {
+    opacity: 0.28;
+    cursor: default;
   }
 
   .stage-project {

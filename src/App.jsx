@@ -236,7 +236,15 @@ function App() {
 
   return (
     <div className="App">
-      <Header onNavigate={scrollToProgress} currentSceneIndex={currentSceneIndex} />
+      <Header
+        onNavigate={scrollToProgress}
+        currentSceneIndex={currentSceneIndex}
+        totalScenes={SCENE_STOPS.length}
+        onPrev={() => scrollToProgress(SCENE_STOPS[Math.max(0, currentSceneIndex - 1)])}
+        onNext={() =>
+          scrollToProgress(SCENE_STOPS[Math.min(SCENE_STOPS.length - 1, currentSceneIndex + 1)])
+        }
+      />
 
       {/* Tall invisible scroll track driving the single stage */}
       <div className="scroll-track">
