@@ -1197,8 +1197,8 @@ function StageCanvas({ scrollProgress }) {
     const applyCameraLayout = (w) => {
       isMobile = w < 900;
       if (isMobile) {
-        camera.position.set(0, 2.2, 9.4);
-        camera.lookAt(0, 0.35, 0);
+        camera.position.set(0, 2.4, 10.2);
+        camera.lookAt(0, 0.2, 0);
       } else {
         camera.position.set(0, 2.35, 7.6);
         camera.lookAt(0, 1.05, 0);
@@ -1206,10 +1206,10 @@ function StageCanvas({ scrollProgress }) {
     };
     applyCameraLayout(width);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'high-performance' });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    renderer.shadowMap.enabled = true;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
+    renderer.shadowMap.enabled = !isMobile;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.25;
@@ -1239,7 +1239,7 @@ function StageCanvas({ scrollProgress }) {
     spotLight.shadow.mapSize.set(512, 512);
     scene.add(spotLight, spotLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0x9fb8db, 1.45);
+    const rimLight = new THREE.DirectionalLight(0x9fb8db, 1.75);
     rimLight.position.set(-5, 4, -5);
     const ambient = new THREE.AmbientLight(0xd8e2f0, 0.38);
     scene.add(rimLight, ambient);
@@ -1305,7 +1305,7 @@ function StageCanvas({ scrollProgress }) {
         statue.root.position.x = x;
         statue.root.position.y = isMobile && i === 3 ? 0.85 : 0;
         statue.root.position.z = -Math.abs(slideOffset) * 1.8;
-        statue.root.scale.setScalar(isMobile && i === 3 ? 0.65 : 1);
+        statue.root.scale.setScalar(isMobile && i === 3 ? 0.78 : 1);
 
         // Animate on entry (-1 -> 0), then continue with slow-motion idle
         const entryPhase = Math.max(-1, Math.min(0, norm * 1.35));
@@ -1484,6 +1484,8 @@ function StageCanvas({ scrollProgress }) {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       applyCameraLayout(w);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
+      renderer.shadowMap.enabled = !isMobile;
       renderer.setSize(w, h);
       scheduleRender();
     };

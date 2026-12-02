@@ -12,6 +12,8 @@ const PROJECT_SCENES = [
     title: 'NeuroCraft: Autonomous Minecraft Agent',
     date: 'Nov 2026',
     tech: ['TypeScript', 'Node.js', 'Python', 'PyTorch'],
+    link: 'https://github.com/Hakob3215/NeuroCraft',
+    linkLabel: 'View on GitHub',
     hint: 'Interactive · Click the figure to test ragdoll physics',
     description: [
       'Built an autonomous Minecraft agent pairing a small language model (SLM) for task planning with a PyTorch neural network for real-time 20 Hz motor and camera control.',
@@ -55,7 +57,7 @@ const PROJECT_SCENES = [
     title: 'LoopZoo',
     date: 'Apr 2025 – Jun 2025',
     tech: ['Node.js', 'React', 'Express', 'MongoDB', 'Socket.IO'],
-    link: 'http://loopzoo.net',
+    link: 'https://loopzoo.net',
     linkLabel: 'Visit Live Deployment',
     hint: 'Interactive · Click & drag on the floor to draw a path for the animals to follow',
     description: [
@@ -80,6 +82,7 @@ function App() {
   const [scrollProgress, setScrollProgress] = useState(0);
   const scrollProgressRef = useRef(0);
   scrollProgressRef.current = scrollProgress;
+  const targetSceneIdxRef = useRef(0);
   const animRafRef = useRef(null);
   const isProgrammaticRef = useRef(false);
   const settleTimerRef = useRef(null);
@@ -208,22 +211,36 @@ function App() {
     0
   );
 
+  if (!isProgrammaticRef.current) {
+    targetSceneIdxRef.current = currentSceneIndex;
+  }
+
+  const stepScene = useCallback(
+    (delta) => {
+      const nextIdx = Math.max(
+        0,
+        Math.min(SCENE_STOPS.length - 1, targetSceneIdxRef.current + delta)
+      );
+      targetSceneIdxRef.current = nextIdx;
+      scrollToProgress(SCENE_STOPS[nextIdx], 1600);
+    },
+    [scrollToProgress]
+  );
+
   // Keyboard navigation (ArrowDown/PageDown & ArrowUp/PageUp)
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'ArrowDown' || e.key === 'PageDown') {
         e.preventDefault();
-        const nextIdx = Math.min(SCENE_STOPS.length - 1, currentSceneIndex + 1);
-        scrollToProgress(SCENE_STOPS[nextIdx], 1800);
+        stepScene(1);
       } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
         e.preventDefault();
-        const prevIdx = Math.max(0, currentSceneIndex - 1);
-        scrollToProgress(SCENE_STOPS[prevIdx], 1800);
+        stepScene(-1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentSceneIndex, scrollToProgress]);
+  }, [stepScene]);
 
   // Hero scene (0.00 -> 0.13)
   const heroOpacity = Math.max(0, Math.min(1, 1 - scrollProgress / 0.12));
@@ -240,10 +257,8 @@ function App() {
         onNavigate={scrollToProgress}
         currentSceneIndex={currentSceneIndex}
         totalScenes={SCENE_STOPS.length}
-        onPrev={() => scrollToProgress(SCENE_STOPS[Math.max(0, currentSceneIndex - 1)])}
-        onNext={() =>
-          scrollToProgress(SCENE_STOPS[Math.min(SCENE_STOPS.length - 1, currentSceneIndex + 1)])
-        }
+        onPrev={() => stepScene(-1)}
+        onNext={() => stepScene(1)}
       />
 
       {/* Tall invisible scroll track driving the single stage */}
@@ -366,6 +381,9 @@ function App() {
                 <p className="info-line" style={{ marginTop: '10px' }}>
                   ANS Construction &middot; Expense Management (2023)
                 </p>
+                <p className="info-muted">
+                  Automated PDF invoice extraction and cost tracking using Python &amp; Pandas
+                </p>
               </div>
 
               <div className="stage-info-col">
@@ -412,7 +430,7 @@ function App() {
               type="button"
               className="stage-nav-btn"
               disabled={currentSceneIndex === 0}
-              onClick={() => scrollToProgress(SCENE_STOPS[Math.max(0, currentSceneIndex - 1)])}
+              onClick={() => stepScene(-1)}
             >
               &larr; Prev
             </button>
@@ -422,7 +440,10 @@ function App() {
                   key={stop}
                   type="button"
                   className={`stage-dot ${idx === currentSceneIndex ? 'is-active' : ''}`}
-                  onClick={() => scrollToProgress(stop)}
+                  onClick={() => {
+                    targetSceneIdxRef.current = idx;
+                    scrollToProgress(stop);
+                  }}
                 />
               ))}
             </span>
@@ -430,11 +451,7 @@ function App() {
               type="button"
               className="stage-nav-btn"
               disabled={currentSceneIndex === SCENE_STOPS.length - 1}
-              onClick={() =>
-                scrollToProgress(
-                  SCENE_STOPS[Math.min(SCENE_STOPS.length - 1, currentSceneIndex + 1)]
-                )
-              }
+              onClick={() => stepScene(1)}
             >
               Next &rarr;
             </button>

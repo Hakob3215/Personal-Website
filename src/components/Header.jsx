@@ -41,6 +41,9 @@ function Header({ onNavigate, currentSceneIndex, totalScenes, onPrev, onNext }) 
         >
           &larr; Prev
         </button>
+        <span className="mobile-stage-counter">
+          {currentSceneIndex + 1} / {totalScenes}
+        </span>
         <button
           type="button"
           className="nav-btn"
