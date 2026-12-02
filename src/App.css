@@ -101,6 +101,7 @@
   display: block;
   width: 100% !important;
   height: 100% !important;
+  touch-action: pan-y;
 }
 
 /* Floating Stage Overlays (No panels/cards) */
@@ -469,11 +470,47 @@
   }
 
   .stage-project {
-    width: 88vw;
-    left: 6vw !important;
-    right: 6vw !important;
+    width: 90vw;
+    left: 5vw !important;
+    right: 5vw !important;
     top: auto;
-    bottom: 6vh;
+    bottom: 72px;
     margin-top: 0;
+    max-height: 36vh;
+    overflow-y: auto;
+    gap: 10px;
+    padding-right: 4px;
+  }
+
+  .project-title {
+    font-size: 1.4rem;
+  }
+
+  .project-bullets li {
+    font-size: 0.85rem;
+    line-height: 1.42;
+  }
+
+  .stage-info {
+    align-items: flex-start;
+    padding: 78px 20px 84px;
+    overflow-y: auto;
+  }
+
+  .stage-info-grid {
+    gap: 24px;
+  }
+
+  .stage-controls {
+    bottom: 16px;
+    gap: 10px;
+    padding: 6px 12px;
+  }
+
+  .back-to-top-btn {
+    bottom: 16px;
+    right: 12px;
+    padding: 7px 12px;
+    font-size: 0.78rem;
   }
 }

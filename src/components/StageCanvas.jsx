@@ -1193,14 +1193,24 @@ function StageCanvas({ scrollProgress }) {
     scene.fog = new THREE.FogExp2(0x060709, 0.05);
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(0, 2.35, 7.6);
-    camera.lookAt(0, 1.05, 0);
+    let isMobile = width < 900;
+    const applyCameraLayout = (w) => {
+      isMobile = w < 900;
+      if (isMobile) {
+        camera.position.set(0, 2.2, 9.4);
+        camera.lookAt(0, 0.35, 0);
+      } else {
+        camera.position.set(0, 2.35, 7.6);
+        camera.lookAt(0, 1.05, 0);
+      }
+    };
+    applyCameraLayout(width);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.25;
     container.appendChild(renderer.domElement);
@@ -1226,7 +1236,7 @@ function StageCanvas({ scrollProgress }) {
     const spotLight = new THREE.SpotLight(0xffffff, 95, 24, Math.PI / 6.2, 0.55, 1.4);
     spotLight.position.set(0, 8.0, 3.4);
     spotLight.castShadow = true;
-    spotLight.shadow.mapSize.set(1024, 1024);
+    spotLight.shadow.mapSize.set(512, 512);
     scene.add(spotLight, spotLight.target);
 
     const rimLight = new THREE.DirectionalLight(0x9fb8db, 1.45);
@@ -1290,9 +1300,12 @@ function StageCanvas({ scrollProgress }) {
         statue.root.visible = true;
         const norm = dist / halfWindow;
         const slideOffset = Math.sign(norm) * Math.pow(Math.abs(norm), 2.1);
-        const x = slot.targetX + slideOffset * (slot.enterFrom - slot.targetX) * -1;
+        const targetX = isMobile ? 0 : slot.targetX;
+        const x = targetX + slideOffset * (slot.enterFrom - targetX) * -1;
         statue.root.position.x = x;
+        statue.root.position.y = isMobile && i === 3 ? 0.85 : 0;
         statue.root.position.z = -Math.abs(slideOffset) * 1.8;
+        statue.root.scale.setScalar(isMobile && i === 3 ? 0.65 : 1);
 
         // Animate on entry (-1 -> 0), then continue with slow-motion idle
         const entryPhase = Math.max(-1, Math.min(0, norm * 1.35));
@@ -1384,6 +1397,7 @@ function StageCanvas({ scrollProgress }) {
           camera.getWorldDirection(camDir);
           dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), worldPos);
           renderer.domElement.style.cursor = 'grabbing';
+          renderer.domElement.style.touchAction = 'none';
           scheduleRender();
         }
       } else if (activeStatueIdx === 3) {
@@ -1394,11 +1408,14 @@ function StageCanvas({ scrollProgress }) {
           hits.length > 0 && hits[0].object.userData?.animalIndex !== undefined
             ? hits[0].object.userData.animalIndex
             : -1;
+        floorPlane.constant = isMobile ? -0.85 : 0;
+        floorPlane.constant = isMobile ? -0.85 : 0;
         if (raycaster.ray.intersectPlane(floorPlane, dragHitPoint)) {
           statues[3].root.worldToLocal(dragHitPoint);
           isDrawingLoop = true;
           statues[3].beginPath(dragHitPoint.x, dragHitPoint.z);
           renderer.domElement.style.cursor = 'crosshair';
+          renderer.domElement.style.touchAction = 'none';
           scheduleRender();
         }
       }
@@ -1419,6 +1436,8 @@ function StageCanvas({ scrollProgress }) {
       } else if (isDrawingLoop && activeStatueIdx === 3) {
         updatePointerNdc(e);
         raycaster.setFromCamera(pointerNdc, camera);
+        floorPlane.constant = isMobile ? -0.85 : 0;
+        floorPlane.constant = isMobile ? -0.85 : 0;
         if (raycaster.ray.intersectPlane(floorPlane, dragHitPoint)) {
           statues[3].root.worldToLocal(dragHitPoint);
           statues[3].extendPath(dragHitPoint.x, dragHitPoint.z);
@@ -1428,6 +1447,7 @@ function StageCanvas({ scrollProgress }) {
     };
 
     const handlePointerUp = () => {
+      renderer.domElement.style.touchAction = 'pan-y';
       if (isDrawingLoop) {
         isDrawingLoop = false;
         statues[3].finishPath(clock.getElapsedTime(), loopClickedIdx);
@@ -1463,6 +1483,7 @@ function StageCanvas({ scrollProgress }) {
       const h = window.innerHeight;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      applyCameraLayout(w);
       renderer.setSize(w, h);
       scheduleRender();
     };

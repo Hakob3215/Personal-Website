@@ -130,25 +130,30 @@ function App() {
   );
 
   useEffect(() => {
+    let scrollRaf = null;
     const onScroll = () => {
-      const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-      if (maxScroll <= 0) return;
-      const p = Math.max(0, Math.min(1, window.scrollY / maxScroll));
-      setScrollProgress(p);
+      if (scrollRaf !== null) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = null;
+        const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+        if (maxScroll <= 0) return;
+        const p = Math.max(0, Math.min(1, window.scrollY / maxScroll));
+        setScrollProgress(p);
 
-      // Auto-settle onto nearest scene stop once user stops scrolling
-      if (!isProgrammaticRef.current) {
-        if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = setTimeout(() => {
-          const nearest = SCENE_STOPS.reduce(
-            (best, stop) => (Math.abs(p - stop) < Math.abs(p - best) ? stop : best),
-            SCENE_STOPS[0]
-          );
-          if (Math.abs(p - nearest) > 0.004 && Math.abs(p - nearest) < 0.09) {
-            scrollToProgress(nearest, 480);
-          }
-        }, 180);
-      }
+        // Auto-settle onto nearest scene stop once user stops scrolling
+        if (!isProgrammaticRef.current) {
+          if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+          settleTimerRef.current = setTimeout(() => {
+            const nearest = SCENE_STOPS.reduce(
+              (best, stop) => (Math.abs(p - stop) < Math.abs(p - best) ? stop : best),
+              SCENE_STOPS[0]
+            );
+            if (Math.abs(p - nearest) > 0.004 && Math.abs(p - nearest) < 0.09) {
+              scrollToProgress(nearest, 480);
+            }
+          }, 180);
+        }
+      });
     };
 
     const onUserInput = () => {
@@ -199,8 +204,10 @@ function App() {
   const heroOpacity = Math.max(0, Math.min(1, 1 - scrollProgress / 0.12));
   const heroTranslateY = -scrollProgress * 220;
 
-  // Background / Info scene (0.82 -> 1.00)
+  // Background / Info scene (0.82 -> 1.00): stays fully opaque at the bottom
   const infoMetrics = getSceneMetrics(scrollProgress, 0.91, 0.13);
+  const infoOpacity = scrollProgress >= 0.91 ? 1 : infoMetrics.opacity;
+  const infoTranslateY = scrollProgress >= 0.91 ? 0 : infoMetrics.norm * -40;
 
   return (
     <div className="App">
@@ -301,9 +308,9 @@ function App() {
           <div
             className="stage-overlay stage-info"
             style={{
-              opacity: infoMetrics.opacity,
-              transform: `translateY(${infoMetrics.norm * -40}px)`,
-              pointerEvents: infoMetrics.opacity > 0.25 ? 'auto' : 'none',
+              opacity: infoOpacity,
+              transform: `translateY(${infoTranslateY}px)`,
+              pointerEvents: infoOpacity > 0.25 ? 'auto' : 'none',
             }}
           >
             <div className="stage-info-grid">
