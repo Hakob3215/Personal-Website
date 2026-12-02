@@ -1,30 +1,27 @@
 import React from 'react';
 import { useInView } from 'react-intersection-observer';
 
-const AnimatedSection = ({ children, direction = 'deal-left' }) => {
+function AnimatedSection({ children, direction = 'up', className = '', threshold = 0.14 }) {
   const { ref, inView } = useInView({
     triggerOnce: true,
-    threshold: 0.2,
+    threshold,
   });
 
-  const getAnimationClasses = () => {
-    const baseClass = 'section-animate';
-    // If direction is one of the new types, use it directly. Otherwise map old ones or default.
-    let directionClass = direction;
-    if (direction === 'left') directionClass = 'deal-left';
-    if (direction === 'right') directionClass = 'deal-right';
-    
-    const activeClass = inView ? 'is-visible' : '';
-    return `${baseClass} ${directionClass} ${activeClass}`;
-  };
+  const dirClass =
+    direction === 'left'
+      ? 'reveal-from-left'
+      : direction === 'right'
+        ? 'reveal-from-right'
+        : 'reveal-up';
 
   return (
-    <div ref={ref}>
-      <div className={getAnimationClasses()}>
-        {children}
-      </div>
+    <div
+      ref={ref}
+      className={`reveal-item ${dirClass} ${inView ? 'is-visible' : ''} ${className}`.trim()}
+    >
+      {children}
     </div>
   );
-};
+}
 
 export default AnimatedSection;

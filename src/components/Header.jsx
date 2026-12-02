@@ -1,41 +1,36 @@
 import React from 'react';
 import resumePdf from '../assets/Hakob_Atajyan_R.pdf';
 
-const resumeData = {
-  name: 'Hakob Atajyan',
-  phone: '+18184528183',
-  email: 'hakobatajyan@gmail.com',
-  linkedin: 'https://www.linkedin.com/in/hakob-atajyan/',
-  github: 'https://github.com/Hakob3215',
-};
+const NAV_ITEMS = [
+  { label: 'Top', progress: 0, sceneIdx: 0 },
+  { label: 'NeuroCraft', progress: 0.22, sceneIdx: 1 },
+  { label: 'VHDE', progress: 0.38, sceneIdx: 2 },
+  { label: 'Voxel Sim', progress: 0.54, sceneIdx: 3 },
+  { label: 'LoopZoo', progress: 0.70, sceneIdx: 4 },
+  { label: 'Background', progress: 0.91, sceneIdx: 5 },
+];
 
-function Header() {
-  const scrollToSection = (e, id) => {
-    e.preventDefault();
-    const element = document.getElementById(id);
-    if (element) {
-      element.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
+function Header({ onNavigate, currentSceneIndex }) {
   return (
-    <header>
-      <h1>{resumeData.name}</h1>
-      <h2>{resumeData.email} | {resumeData.phone}</h2>
-      
-      <nav className="page-nav">
-        <a href="#about" onClick={(e) => scrollToSection(e, 'about')}>About</a>
-        <a href="#education" onClick={(e) => scrollToSection(e, 'education')}>Education</a>
-        <a href="#projects" onClick={(e) => scrollToSection(e, 'projects')}>Projects</a>
-        <a href="#experience" onClick={(e) => scrollToSection(e, 'experience')}>Experience</a>
-        <a href="#skills" onClick={(e) => scrollToSection(e, 'skills')}>Skills</a>
+    <header className="site-header">
+      <button type="button" className="nav-brand chrome-subtle nav-btn" onClick={() => onNavigate(0)}>
+        Hakob Atajyan
+      </button>
+      <nav className="nav-links" aria-label="Primary">
+        {NAV_ITEMS.map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            className={`nav-btn ${currentSceneIndex === item.sceneIdx ? 'is-active' : ''}`}
+            onClick={() => onNavigate(item.progress)}
+          >
+            {item.label}
+          </button>
+        ))}
       </nav>
-
-      <div className="social-links">
-        <a href={resumeData.linkedin} target="_blank" rel="noopener noreferrer">LinkedIn</a>
-        <a href={resumeData.github} target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href={resumePdf} target="_blank" rel="noopener noreferrer" className="resume-btn">Resume</a>
-      </div>
+      <a href={resumePdf} target="_blank" rel="noopener noreferrer" className="nav-cta">
+        Resume
+      </a>
     </header>
   );
 }
