@@ -14,7 +14,7 @@ const PROJECT_SCENES = [
     tech: ['TypeScript', 'Node.js', 'Python', 'PyTorch'],
     link: 'https://github.com/Hakob3215/NeuroCraft',
     linkLabel: 'View on GitHub',
-    hint: 'Interactive · Click the figure to test ragdoll physics',
+    hint: 'Interactive · Click the model',
     description: [
       'Built an autonomous Minecraft agent pairing a small language model (SLM) for task planning with a PyTorch neural network for real-time 20 Hz motor and camera control.',
       'Implemented UDP LAN discovery, a deterministic reflex loop for combat and hazards, and a sandboxed tool runner that dynamically generates and loads new skills at runtime.'
@@ -27,7 +27,7 @@ const PROJECT_SCENES = [
     title: 'Virtual Hardware Diagnostic Engine',
     date: 'Aug 2026',
     tech: ['C', 'Python', 'I2C/SPI Protocols', 'POSIX'],
-    hint: 'Interactive · Click the D-pad buttons or slide switches to control the 7-segment display',
+    hint: 'Interactive · Click the buttons or switches',
     description: [
       'Built a C hardware emulator simulating a 32-bit register map with bitwise masking, status flags, and volatile memory registers to emulate I2C/SPI peripheral devices.',
       'Implemented a packed binary telemetry protocol using structs, CRC checksum validation, and an O(1) circular ring buffer for real-time error logging.',
@@ -43,7 +43,7 @@ const PROJECT_SCENES = [
     tech: ['JavaScript', 'Three.js', 'WebGL'],
     link: 'https://hakob3215.github.io/DestructionSimulator/',
     linkLabel: 'Launch Live Demo',
-    hint: 'Interactive · Click and drag individual voxels in 3D',
+    hint: 'Interactive · Drag the model',
     description: [
       'Built a custom web physics engine simulating rigid body dynamics, gravity, and radial impulses to model real-time structural collapse without external libraries.',
       'Achieved 60 FPS rendering of 10,000+ voxels via Geometry Instancing and a dynamic state-swapping algorithm converting static geometry to interactive debris upon impact.',
@@ -59,7 +59,7 @@ const PROJECT_SCENES = [
     tech: ['Node.js', 'React', 'Express', 'MongoDB', 'Socket.IO'],
     link: 'https://loopzoo.net',
     linkLabel: 'Visit Live Deployment',
-    hint: 'Interactive · Click & drag on the floor to draw a path for the animals to follow',
+    hint: 'Interactive · Draw on the floor',
     description: [
       'Built a real-time multiplayer platform achieving sub-100ms sync latency using Node.js, Socket.IO, and WebRTC peer-to-peer streaming.',
       'Developed P2P Video and Audio Streaming capabilities, optimizing signaling pathways for low-latency communication between concurrent players.',
