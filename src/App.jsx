@@ -78,6 +78,8 @@ function getSceneMetrics(progress, center, halfWindow = 0.085) {
 
 function App() {
   const [scrollProgress, setScrollProgress] = useState(0);
+  const scrollProgressRef = useRef(0);
+  scrollProgressRef.current = scrollProgress;
   const animRafRef = useRef(null);
   const isProgrammaticRef = useRef(false);
   const settleTimerRef = useRef(null);
@@ -99,6 +101,29 @@ function App() {
       }
 
       const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+      if (maxScroll <= 0) {
+        // Mobile locked-scroll mode: animate scrollProgress directly
+        const startP = scrollProgressRef.current;
+        const distP = targetProgress - startP;
+        if (Math.abs(distP) < 0.002) return;
+        isProgrammaticRef.current = true;
+        const startTime = performance.now();
+        const easeInOutCubic = (t) =>
+          t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const stepProgress = (now) => {
+          const t = Math.min(1, (now - startTime) / duration);
+          setScrollProgress(startP + distP * easeInOutCubic(t));
+          if (t < 1) {
+            animRafRef.current = requestAnimationFrame(stepProgress);
+          } else {
+            animRafRef.current = null;
+            isProgrammaticRef.current = false;
+          }
+        };
+        animRafRef.current = requestAnimationFrame(stepProgress);
+        return;
+      }
+
       const startY = window.scrollY;
       const targetY = targetProgress * maxScroll;
       const distance = targetY - startY;
