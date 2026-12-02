@@ -2,7 +2,6 @@ import React from 'react';
 import resumePdf from '../assets/Hakob_Atajyan_R.pdf';
 
 const NAV_ITEMS = [
-  { label: 'Top', progress: 0, sceneIdx: 0 },
   { label: 'NeuroCraft', progress: 0.22, sceneIdx: 1 },
   { label: 'VHDE', progress: 0.38, sceneIdx: 2 },
   { label: 'Voxel Sim', progress: 0.54, sceneIdx: 3 },
