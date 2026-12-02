@@ -3,19 +3,13 @@
   min-height: 100vh;
 }
 
-/* Chrome / Brushed Silver Typography */
+/* Monocolor Clean Typography */
 .chrome-text {
-  background: linear-gradient(180deg, #ffffff 0%, #d4dbe5 52%, #8590a0 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: #eef2f7;
 }
 
 .chrome-subtle {
-  background: linear-gradient(135deg, #f3f6fa 0%, #b5c0cf 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: #e4e9f0;
 }
 
 /* Top Floating Glass Nav */
@@ -153,8 +147,9 @@
   font-size: clamp(3.2rem, 7.5vw, 5.8rem);
   font-weight: 700;
   letter-spacing: -0.04em;
-  line-height: 1.02;
-  margin-bottom: 18px;
+  line-height: 1.12;
+  padding-bottom: 0.08em;
+  margin-bottom: 14px;
 }
 
 .hero-subtitle {

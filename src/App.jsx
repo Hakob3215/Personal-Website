@@ -220,10 +220,6 @@ function App() {
               pointerEvents: heroOpacity > 0.2 ? 'auto' : 'none',
             }}
           >
-            <div className="hero-badge">
-              <span className="hero-badge-dot" />
-              <span>Los Angeles, CA &middot; Computer Science</span>
-            </div>
             <h1 className="hero-title chrome-text">Hakob Atajyan</h1>
             <p className="hero-subtitle">
               UCLA M.S. &amp; B.S. Computer Science (GPA 3.88) &middot; Graduate Teaching Assistant
@@ -314,6 +310,9 @@ function App() {
               <div className="stage-info-col">
                 <div className="section-eyebrow">Education</div>
                 <h3 className="chrome-subtle">UCLA</h3>
+                <p className="info-muted" style={{ marginBottom: '6px' }}>
+                  Los Angeles, CA &middot; Computer Science
+                </p>
                 <p className="info-line">M.S. Computer Science &middot; Expected Jun 2028</p>
                 <p className="info-line">B.S. Computer Science &middot; Jun 2026</p>
                 <p className="info-muted">GPA 3.88 &middot; Dean&rsquo;s List (5x)</p>
