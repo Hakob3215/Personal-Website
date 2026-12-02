@@ -93,6 +93,7 @@
   inset: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -113,7 +114,6 @@
 .stage-overlay {
   position: absolute;
   z-index: 10;
-  transition: opacity 0.12s linear;
   will-change: opacity, transform;
 }
 
@@ -480,6 +480,7 @@
 
   .scroll-track {
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
   }
 
@@ -523,11 +524,13 @@
     left: 5vw !important;
     right: 5vw !important;
     top: auto;
-    bottom: 16px;
+    bottom: max(18px, env(safe-area-inset-bottom));
     margin-top: 0;
-    max-height: 43vh;
+    max-height: 40dvh;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
     gap: 7px;
     padding-right: 4px;
   }
@@ -547,9 +550,11 @@
 
   .stage-info {
     align-items: flex-start;
-    padding: 86px 20px 28px;
+    padding: 86px 20px max(28px, env(safe-area-inset-bottom));
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
   }
