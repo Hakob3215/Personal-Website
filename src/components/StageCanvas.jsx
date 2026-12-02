@@ -1206,6 +1206,10 @@ function StageCanvas({ scrollProgress }) {
     };
     applyCameraLayout(width);
 
+    const isIOS =
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
     const renderer = new THREE.WebGLRenderer({
       antialias: !isMobile,
       alpha: false,
@@ -1213,10 +1217,10 @@ function StageCanvas({ scrollProgress }) {
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
+    renderer.setPixelRatio(isIOS ? 1 : Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
     renderer.shadowMap.enabled = !isMobile;
     renderer.shadowMap.type = THREE.PCFShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = isIOS ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.25;
     container.appendChild(renderer.domElement);
 
@@ -1489,7 +1493,7 @@ function StageCanvas({ scrollProgress }) {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       applyCameraLayout(w);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
+      renderer.setPixelRatio(isIOS ? 1 : Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
       renderer.shadowMap.enabled = !isMobile;
       renderer.setSize(w, h);
       scheduleRender();
