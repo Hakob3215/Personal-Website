@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import { findAnimal } from '../data/animals';
 
 function silverMat(roughness = 0.2, metalness = 0.94, color = 0xdbe2ec) {
   return new THREE.MeshStandardMaterial({
@@ -696,126 +697,606 @@ function buildVHDECore() {
 }
 
 /**
- * Voxel Destruction: Explodes outward from a tight cube and slows into a frozen explosion
+ * Voxel Destruction: Seamless heroic voxel statue (one leg on a boulder, hammer raised overhead).
+ * Clicking shatters the seamless sculpture into exploding, tumbling voxels that slow to a stop over 10s.
  */
 function buildVoxelExplosion() {
   const root = new THREE.Group();
   const silver = silverMat(0.18, 0.95, 0xdce3ee);
-  const bright = silverMat(0.1, 0.98, 0xf4f8fe);
+
+  const v = 0.125; // Voxel grid unit; flush 1.0*v cubes form a seamless sculpture
+  const layout = [];
+
+  const addV = (gx, gy, gz, ox = 0, oz = 0) => {
+    layout.push({ x: gx * v + ox, y: (gy + 0.5) * v, z: gz * v + oz });
+  };
+
+  // --- CHARACTER 1: Hammer Hero (left, foot on boulder, hammer raised) ---
+  const hOx = -0.78;
+  const hOz = 0.1;
+
+  // Boulder / stone outcrop
+  for (let x = -4; x <= -1; x++) {
+    for (let z = 0; z <= 2; z++) {
+      addV(x, 0, z, hOx, hOz);
+      if (x >= -3 && x <= -1 && z >= 0 && z <= 1) addV(x, 1, z, hOx, hOz);
+    }
+  }
+  addV(-2, 2, 1, hOx, hOz);
+  addV(-3, 2, 1, hOx, hOz);
+
+  // Right leg braced back
+  addV(2, 0, -2, hOx, hOz);
+  addV(2, 1, -2, hOx, hOz);
+  addV(1, 2, -1, hOx, hOz);
+  addV(1, 3, -1, hOx, hOz);
+  addV(1, 4, 0, hOx, hOz);
+  addV(1, 5, 0, hOx, hOz);
+
+  // Left leg planted high on rock
+  addV(-2, 3, 1, hOx, hOz);
+  addV(-2, 4, 1, hOx, hOz);
+  addV(-1, 5, 1, hOx, hOz);
+  addV(-1, 6, 0, hOx, hOz);
+
+  // Torso + shoulders
+  for (let x = -1; x <= 1; x++) {
+    addV(x, 6, 0, hOx, hOz);
+    addV(x, 7, 0, hOx, hOz);
+    addV(x, 7, 1, hOx, hOz);
+    addV(x, 8, 0, hOx, hOz);
+    addV(x, 8, 1, hOx, hOz);
+    addV(x, 9, 1, hOx, hOz);
+    addV(x, 10, 1, hOx, hOz);
+  }
+  addV(-2, 10, 1, hOx, hOz);
+  addV(2, 10, 1, hOx, hOz);
+
+  // Head
+  for (let x = -1; x <= 0; x++) {
+    for (let y = 11; y <= 12; y++) {
+      addV(x, y, 1, hOx, hOz);
+      addV(x, y, 2, hOx, hOz);
+    }
+  }
+
+  // Left arm swept back
+  addV(-3, 10, 0, hOx, hOz);
+  addV(-4, 9, -1, hOx, hOz);
+  addV(-5, 9, -1, hOx, hOz);
+
+  // Right arm + raised war-hammer
+  addV(2, 11, 1, hOx, hOz);
+  addV(3, 12, 1, hOx, hOz);
+  addV(3, 13, 1, hOx, hOz);
+  addV(3, 14, 1, hOx, hOz);
+  addV(3, 15, 1, hOx, hOz);
+  addV(3, 16, 1, hOx, hOz);
+  for (let hx = 1; hx <= 5; hx++) {
+    for (let hz = 0; hz <= 2; hz++) {
+      addV(hx, 17, hz, hOx, hOz);
+      addV(hx, 18, hz, hOx, hOz);
+    }
+  }
+
+  // --- CHARACTER 2: Dynamite Pitcher (right, solid proportions matching Hammer Hero) ---
+  const dOx = 0.88;
+  const dOz = -0.15;
+
+  // Low stepped stone / crate at front foot for grounded weight
+  for (let x = -2; x <= 0; x++) {
+    for (let z = 1; z <= 3; z++) {
+      addV(x, 0, z, dOx, dOz);
+    }
+  }
+
+  // Front left leg braced forward onto the stone
+  addV(-1, 1, 2, dOx, dOz);
+  addV(-1, 2, 2, dOx, dOz);
+  addV(-1, 3, 1, dOx, dOz);
+  addV(-1, 4, 1, dOx, dOz);
+  addV(-1, 5, 0, dOx, dOz);
+
+  // Rear right leg planted solidly back
+  addV(2, 0, -2, dOx, dOz);
+  addV(2, 1, -2, dOx, dOz);
+  addV(2, 2, -1, dOx, dOz);
+  addV(1, 3, -1, dOx, dOz);
+  addV(1, 4, 0, dOx, dOz);
+  addV(1, 5, 0, dOx, dOz);
+
+  // Solid, cohesive torso (matching Hammer Hero's 3-wide x 5-high build)
+  for (let x = -1; x <= 1; x++) {
+    addV(x, 6, 0, dOx, dOz);
+    addV(x, 7, 0, dOx, dOz);
+    addV(x, 7, 1, dOx, dOz);
+    addV(x, 8, 0, dOx, dOz);
+    addV(x, 8, 1, dOx, dOz);
+    addV(x, 9, 1, dOx, dOz);
+    addV(x, 10, 1, dOx, dOz);
+  }
+  addV(-2, 10, 1, dOx, dOz);
+  addV(2, 10, 1, dOx, dOz);
+
+  // Head (2x2x2)
+  for (let x = -1; x <= 0; x++) {
+    for (let y = 11; y <= 12; y++) {
+      addV(x, y, 1, dOx, dOz);
+      addV(x, y, 2, dOx, dOz);
+    }
+  }
+
+  // Left arm pointing/aiming forward
+  addV(-3, 10, 2, dOx, dOz);
+  addV(-4, 10, 3, dOx, dOz);
+  addV(-5, 11, 3, dOx, dOz);
+
+  // Right arm cocked back & up in a clean throwing windup
+  addV(3, 10, 0, dOx, dOz);
+  addV(4, 11, -1, dOx, dOz);
+  addV(4, 12, -1, dOx, dOz);
+
+  // Chunky dynamite stick + fuse held in the throwing hand
+  addV(4, 13, -1, dOx, dOz);
+  addV(5, 13, -1, dOx, dOz);
+  addV(4, 14, -1, dOx, dOz);
+  addV(5, 14, -1, dOx, dOz);
+  addV(5, 15, -1, dOx, dOz);
 
   const cubes = [];
   const interactiveMeshes = [];
-  const count = 44;
-  for (let i = 0; i < count; i++) {
-    const size = 0.16 + ((i * 37) % 10) * 0.025;
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(size, size, size),
-      i % 3 === 0 ? bright : silver
-    );
+  const center = new THREE.Vector3(0, 1.25, 0.1);
+  const cubeGeo = new THREE.BoxGeometry(v, v, v); // Exact flush size -> seamless build!
 
-    const phi = Math.acos(1 - (2 * (i + 0.5)) / count);
-    const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-    const maxRadius = 0.5 + ((i * 19) % 10) * 0.13;
+  layout.forEach((item, i) => {
+    const mesh = new THREE.Mesh(cubeGeo, silver);
+    const restPos = new THREE.Vector3(item.x, item.y, item.z);
 
-    const dir = new THREE.Vector3(
-      Math.sin(phi) * Math.cos(theta),
-      Math.sin(phi) * Math.sin(theta),
-      Math.cos(phi)
-    );
+    // Outward explosion direction biased slightly toward the camera (+Z) for dramatic 3D depth
+    const dir = restPos.clone().sub(center);
+    if (dir.lengthSq() < 0.001) dir.set(0, 1, 0);
+    dir.x += Math.sin(i * 1.7) * 0.38;
+    dir.y += Math.cos(i * 2.3) * 0.28 + 0.18;
+    dir.z += Math.sin(i * 3.1) * 0.55 + (i % 3 === 0 ? 0.55 : 0.15);
+    dir.normalize();
 
+    const maxRadius = 0.55 + ((i * 19) % 10) * 0.13;
+    mesh.position.copy(restPos);
     mesh.castShadow = true;
     mesh.userData = { cubeIndex: i };
     root.add(mesh);
-    cubes.push({ mesh, dir, maxRadius, seed: i, draggedOffset: new THREE.Vector3(), isDragged: false });
+
+    cubes.push({
+      mesh,
+      restPos,
+      dir,
+      maxRadius,
+      seed: i,
+      exploded: false,
+      explodeStartTime: 0,
+      draggedOffset: new THREE.Vector3(),
+      isDragged: false,
+    });
     interactiveMeshes.push(mesh);
-  }
+  });
+
+  const _tmpPos = new THREE.Vector3();
 
   return {
     root,
     cubes,
     interactiveMeshes,
+    triggerChunkExplosion: (hitLocalPos, now) => {
+      const blastRadius = 0.72;
+      let anyTriggered = false;
+      cubes.forEach((c) => {
+        if (c.exploded) return;
+        const d = c.restPos.distanceTo(hitLocalPos);
+        if (d <= blastRadius) {
+          c.exploded = true;
+          c.explodeStartTime = now;
+          // Radial direction from the exact impact point + slight upward/camera bias
+          c.dir.subVectors(c.restPos, hitLocalPos);
+          if (c.dir.lengthSq() < 0.0005) {
+            c.dir.set(Math.sin(c.seed * 1.7), 0.6, 0.8);
+          }
+          c.dir.x += Math.sin(c.seed * 1.7) * 0.25;
+          c.dir.y += Math.cos(c.seed * 2.3) * 0.18 + 0.16;
+          c.dir.z += Math.sin(c.seed * 3.1) * 0.35 + (c.seed % 3 === 0 ? 0.45 : 0.15);
+          c.dir.normalize();
+          c.maxRadius = 0.55 + (1 - d / blastRadius) * 0.65 + ((c.seed * 13) % 7) * 0.07;
+          anyTriggered = true;
+        }
+      });
+      return anyTriggered;
+    },
+    getExplodePos: (c, now, out) => {
+      if (!c.exploded) return out.copy(c.restPos);
+      const elapsed = Math.max(0, now - c.explodeStartTime);
+      const settleProgress = Math.min(1, elapsed / 10);
+      const easeOut = 1 - Math.pow(1 - settleProgress, 3);
+      const blast = Math.min(1, elapsed / 0.95);
+      const blastEase = 1 - Math.pow(1 - blast, 3);
+      const dist = c.maxRadius * (0.45 * blastEase + 0.85 * easeOut);
+      out.copy(c.restPos).addScaledVector(c.dir, dist);
+      if (out.y < v * 0.5) out.y = v * 0.5;
+      return out;
+    },
     resetOffsets: () => {
       cubes.forEach((c) => {
+        c.exploded = false;
+        c.explodeStartTime = 0;
         c.draggedOffset.set(0, 0, 0);
         c.isDragged = false;
       });
     },
-    setPose: (phase, idleTime, settleProgress = 0) => {
-      // Explodes on entry, then drifts & tumbles slower and slower to a complete stop over 10s
-      const easeOut = 1 - Math.pow(1 - settleProgress, 3);
-      const expansion = Math.max(0.18, 1 - Math.abs(phase) * 0.72) + easeOut * 0.28;
+    setPose: (phase, idleTime) => {
+      root.rotation.y = -0.4 + phase * 0.35;
+
       cubes.forEach((c) => {
-        const { mesh, dir, maxRadius, seed, draggedOffset, isDragged } = c;
-        if (!isDragged) {
-          mesh.position.copy(dir).multiplyScalar(maxRadius * expansion);
-          mesh.position.y += 1.45;
-          mesh.position.add(draggedOffset);
-          mesh.rotation.set(
-            seed * 0.45 + phase * 1.8 + easeOut * 0.9,
-            seed * 0.72 + phase * 1.4 + easeOut * 0.7,
-            seed * 0.28 + easeOut * 0.4
-          );
+        const { mesh, restPos, dir, maxRadius, seed, exploded, explodeStartTime, draggedOffset, isDragged } = c;
+        if (isDragged) return;
+
+        if (!exploded) {
+          mesh.position.copy(restPos).add(draggedOffset);
+          mesh.rotation.set(0, 0, 0);
+          return;
         }
+
+        const elapsed = Math.max(0, idleTime - explodeStartTime);
+        const settleProgress = Math.min(1, elapsed / 10);
+        const easeOut = 1 - Math.pow(1 - settleProgress, 3);
+        const blast = Math.min(1, elapsed / 0.95);
+        const blastEase = 1 - Math.pow(1 - blast, 3);
+        const travelFactor = 0.45 * blastEase + 0.85 * easeOut;
+
+        mesh.position
+          .copy(restPos)
+          .addScaledVector(dir, maxRadius * travelFactor);
+        if (mesh.position.y < v * 0.5) mesh.position.y = v * 0.5;
+        mesh.position.add(draggedOffset);
+        mesh.rotation.set(
+          Math.sin(seed * 1.7) * 1.3 * travelFactor,
+          Math.cos(seed * 2.3) * 1.5 * travelFactor,
+          Math.sin(seed * 3.1) * 1.1 * travelFactor
+        );
       });
     },
   };
 }
 
 /**
- * LoopZoo: Faceted low-poly metallic animals circling to a standstill
+ * Procedural metallic 3D animal builder driven by catalog traits
  */
-function buildLowPolyAnimal(variant, mat) {
+function buildProceduralAnimal(animalName, mat) {
+  const found = findAnimal(animalName);
+  const t = found?.traits || { arch: 'quadruped', ears: 'pointed', tail: 'long', scale: 0.9 };
   const animal = new THREE.Group();
 
-  const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), mat);
-  body.scale.set(1.35, 0.85, 0.85);
-  body.position.y = 0.24;
+  const bs = t.bodyScale || [1.2, 0.85, 0.85];
+  const legScale = t.legScale ?? 1;
+  const neckScale = t.neckScale ?? 1;
+  const arch = t.arch || 'quadruped';
+
+  if (arch === 'serpent') {
+    // Sinuous segmented serpent body + raised head
+    for (let s = 0; s < 6; s++) {
+      const r = 0.085 - s * 0.01;
+      const seg = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), mat);
+      seg.position.set(0.18 - s * 0.11, 0.09 + (s === 0 ? 0.12 : 0), Math.sin(s * 1.1) * 0.09);
+      seg.castShadow = true;
+      animal.add(seg);
+    }
+    const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.1, 0), mat);
+    head.scale.set(1.3, 0.8, 0.9);
+    head.position.set(0.28, 0.25, 0);
+    animal.add(head);
+    if (t.hood) {
+      const hood = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.16, 0.22), mat);
+      hood.position.set(0.22, 0.22, 0);
+      animal.add(hood);
+    }
+    animal.scale.setScalar(t.scale || 1);
+    return animal;
+  }
+
+  if (arch === 'aquatic') {
+    const bodyY = 0.26;
+    const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.2, 0), mat);
+    body.scale.set(bs[0] * 1.15, bs[1] * 0.85, bs[2] * 0.85);
+    body.position.y = bodyY;
+    body.castShadow = true;
+    animal.add(body);
+
+    const tailFin = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.18, 4), mat);
+    tailFin.rotation.z = Math.PI / 2;
+    tailFin.position.set(-0.24 * bs[0], bodyY, 0);
+    animal.add(tailFin);
+
+    if (t.dorsal) {
+      const dorsal = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.18, 4), mat);
+      dorsal.position.set(-0.02, bodyY + 0.2 * bs[1], 0);
+      animal.add(dorsal);
+    }
+    if (t.snout === 'long') {
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 5), mat);
+      beak.rotation.z = -Math.PI / 2;
+      beak.position.set(0.26 * bs[0], bodyY, 0);
+      animal.add(beak);
+    }
+    if (t.horn === 'spiral') {
+      const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.34, 6), mat);
+      tusk.rotation.z = -Math.PI / 2;
+      tusk.position.set(0.38 * bs[0], bodyY + 0.03, 0);
+      animal.add(tusk);
+    }
+    if (t.tentacles) {
+      for (let k = 0; k < 6; k++) {
+        const ang = (k * Math.PI * 2) / 6;
+        const tent = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.012, 0.22, 5), mat);
+        tent.position.set(Math.cos(ang) * 0.12, 0.11, Math.sin(ang) * 0.12);
+        tent.rotation.set(Math.sin(ang) * 0.35, 0, -Math.cos(ang) * 0.35);
+        animal.add(tent);
+      }
+    }
+    animal.scale.setScalar(t.scale || 1);
+    return animal;
+  }
+
+  if (arch === 'bird') {
+    const legH = 0.18 * legScale;
+    const bodyY = legH + 0.12;
+    const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.16, 0), mat);
+    body.scale.set(bs[0], bs[1] * 0.9, bs[2] * 0.85);
+    body.position.y = bodyY;
+    body.castShadow = true;
+    animal.add(body);
+
+    // 2 bird legs
+    const legGeo = new THREE.CylinderGeometry(0.02, 0.016, legH, 5);
+    [0.06, -0.06].forEach((lz) => {
+      const leg = new THREE.Mesh(legGeo, mat);
+      leg.position.set(0, legH * 0.5, lz);
+      animal.add(leg);
+    });
+
+    // Neck & head
+    const headY = bodyY + 0.12 + 0.1 * neckScale;
+    const headX = 0.14 + (neckScale > 1.3 ? 0.06 : 0);
+    if (neckScale > 1.1) {
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.042, 0.14 * neckScale, 6), mat);
+      neck.position.set(0.11, (bodyY + headY) * 0.5, 0);
+      neck.rotation.z = -0.25;
+      animal.add(neck);
+    }
+    const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.095, 0), mat);
+    head.position.set(headX, headY, 0);
+    head.castShadow = true;
+    animal.add(head);
+
+    // Beak
+    if (t.beak !== 'none') {
+      const beakLen = t.beak === 'long' ? 0.18 : t.beak === 'flat' ? 0.12 : 0.09;
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.035, beakLen, 4), mat);
+      beak.rotation.z = -Math.PI / 2;
+      beak.position.set(headX + 0.09 + beakLen * 0.35, headY - 0.01, 0);
+      animal.add(beak);
+    }
+
+    // Wings
+    const wingSpan = t.wings === 'wide' ? 0.28 : t.wings === 'short' ? 0.12 : 0.2;
+    const wingGeo = new THREE.BoxGeometry(0.18, 0.025, wingSpan);
+    [-1, 1].forEach((side) => {
+      const wing = new THREE.Mesh(wingGeo, mat);
+      wing.position.set(-0.02, bodyY + 0.04, side * (0.12 + wingSpan * 0.42));
+      wing.rotation.x = side * -0.25;
+      animal.add(wing);
+    });
+
+    if (t.crest) {
+      const crest = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.1, 4), mat);
+      crest.position.set(headX - 0.01, headY + 0.1, 0);
+      animal.add(crest);
+    }
+    if (t.tail === 'fan') {
+      const fan = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.05, 0.03, 7, 1, false, 0, Math.PI), mat);
+      fan.rotation.set(0, Math.PI / 2, Math.PI / 2);
+      fan.position.set(-0.2, bodyY + 0.1, 0);
+      animal.add(fan);
+    }
+    animal.scale.setScalar(t.scale || 1);
+    return animal;
+  }
+
+  if (arch === 'biped') {
+    const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), mat);
+    body.scale.set(0.95 * bs[0], 1.25 * bs[1], 0.9 * bs[2]);
+    body.position.y = 0.28;
+    body.castShadow = true;
+    animal.add(body);
+
+    const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12, 0), mat);
+    head.position.set(0.05, 0.5, 0);
+    head.castShadow = true;
+    animal.add(head);
+
+    const legGeo = new THREE.CylinderGeometry(0.038, 0.03, 0.2, 6);
+    [0.08, -0.08].forEach((lz) => {
+      const leg = new THREE.Mesh(legGeo, mat);
+      leg.position.set(0, 0.1, lz);
+      animal.add(leg);
+    });
+    if (t.tail === 'thick' || t.tail === 'long') {
+      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.018, 0.28, 6), mat);
+      tail.rotation.z = 1.0;
+      tail.position.set(-0.18, 0.16, 0);
+      animal.add(tail);
+    }
+    if (t.ears === 'tall' || t.ears === 'round') {
+      const earGeo =
+        t.ears === 'tall' ? new THREE.ConeGeometry(0.035, 0.16, 5) : new THREE.SphereGeometry(0.045, 7, 7);
+      [0.07, -0.07].forEach((ez) => {
+        const ear = new THREE.Mesh(earGeo, mat);
+        ear.position.set(0.04, 0.62, ez);
+        animal.add(ear);
+      });
+    }
+    animal.scale.setScalar(t.scale || 1);
+    return animal;
+  }
+
+  // Default: quadruped & turtle
+  const legH = arch === 'turtle' ? 0.1 : 0.2 * legScale;
+  const bodyY = legH + 0.12 * bs[1];
+  const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.2, 0), mat);
+  body.scale.set(bs[0], bs[1], bs[2]);
+  body.position.y = bodyY;
   body.castShadow = true;
   animal.add(body);
 
-  const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.14, 0), mat);
-  head.position.set(0.26, 0.38, 0);
+  if (t.shell === 'domed') {
+    const shell = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), mat);
+    shell.scale.set(1.15, 0.75, 1.05);
+    shell.position.y = bodyY + 0.06;
+    animal.add(shell);
+  } else if (t.shell === 'spiky') {
+    for (let s = 0; s < 5; s++) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.12, 4), mat);
+      spike.position.set(-0.12 + s * 0.06, bodyY + 0.18, (s % 2 === 0 ? 1 : -1) * 0.05);
+      animal.add(spike);
+    }
+  }
+  if (t.hump) {
+    const hump = new THREE.Mesh(new THREE.DodecahedronGeometry(0.13, 0), mat);
+    hump.position.set(0.02, bodyY + 0.16, 0);
+    animal.add(hump);
+  }
+
+  const headX = 0.22 * bs[0] + (neckScale > 1.4 ? 0.06 : 0);
+  const headY = bodyY + 0.1 + (neckScale - 1) * 0.18;
+  if (neckScale > 1.2) {
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.22 * neckScale, 6), mat);
+    neck.position.set(headX - 0.05, (bodyY + headY) * 0.5, 0);
+    neck.rotation.z = -0.3;
+    animal.add(neck);
+  }
+
+  const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.13, 0), mat);
+  head.position.set(headX, headY, 0);
   head.castShadow = true;
   animal.add(head);
 
-  if (variant === 0) {
-    const earGeo = new THREE.ConeGeometry(0.04, 0.2, 5);
-    const e1 = new THREE.Mesh(earGeo, mat);
-    e1.position.set(0.24, 0.56, 0.06);
-    const e2 = new THREE.Mesh(earGeo, mat);
-    e2.position.set(0.24, 0.56, -0.06);
-    animal.add(e1, e2);
-  } else if (variant === 1) {
-    const earGeo = new THREE.ConeGeometry(0.045, 0.12, 4);
-    const e1 = new THREE.Mesh(earGeo, mat);
-    e1.position.set(0.24, 0.52, 0.07);
-    const e2 = new THREE.Mesh(earGeo, mat);
-    e2.position.set(0.24, 0.52, -0.07);
-    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.14, 5), mat);
-    snout.rotation.z = -Math.PI / 2;
-    snout.position.set(0.4, 0.36, 0);
-    animal.add(e1, e2, snout);
-  } else {
-    const earGeo = new THREE.SphereGeometry(0.05, 8, 8);
-    const e1 = new THREE.Mesh(earGeo, mat);
-    e1.position.set(0.24, 0.5, 0.08);
-    const e2 = new THREE.Mesh(earGeo, mat);
-    e2.position.set(0.24, 0.5, -0.08);
-    animal.add(e1, e2);
+  if (t.mane) {
+    const mane = new THREE.Mesh(new THREE.DodecahedronGeometry(0.17, 0), mat);
+    mane.position.set(headX - 0.04, headY - 0.02, 0);
+    animal.add(mane);
   }
 
-  const legGeo = new THREE.CylinderGeometry(0.035, 0.028, 0.22, 6);
+  // Ears
+  if (t.ears === 'tall') {
+    const earGeo = new THREE.ConeGeometry(0.036, 0.18, 5);
+    [0.06, -0.06].forEach((ez) => {
+      const e = new THREE.Mesh(earGeo, mat);
+      e.position.set(headX - 0.02, headY + 0.16, ez);
+      animal.add(e);
+    });
+  } else if (t.ears === 'pointed' || t.ears === 'tufted') {
+    const earGeo = new THREE.ConeGeometry(0.04, 0.11, 4);
+    [0.065, -0.065].forEach((ez) => {
+      const e = new THREE.Mesh(earGeo, mat);
+      e.position.set(headX - 0.02, headY + 0.13, ez);
+      animal.add(e);
+    });
+  } else if (t.ears === 'flat') {
+    const earGeo = new THREE.BoxGeometry(0.03, 0.18, 0.12);
+    [0.14, -0.14].forEach((ez) => {
+      const e = new THREE.Mesh(earGeo, mat);
+      e.position.set(headX - 0.04, headY, ez);
+      animal.add(e);
+    });
+  } else if (t.ears !== 'none') {
+    const earGeo = new THREE.SphereGeometry(0.045, 7, 7);
+    [0.075, -0.075].forEach((ez) => {
+      const e = new THREE.Mesh(earGeo, mat);
+      e.position.set(headX - 0.02, headY + 0.11, ez);
+      animal.add(e);
+    });
+  }
+
+  // Snout / Trunk / Horns / Antlers / Tusks
+  if (t.trunk) {
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.022, 0.28, 6), mat);
+    trunk.rotation.z = 0.45;
+    trunk.position.set(headX + 0.14, headY - 0.1, 0);
+    animal.add(trunk);
+  } else if (t.snout === 'long' || t.snout === 'pointed' || t.snout === 'medium') {
+    const len = t.snout === 'long' ? 0.2 : 0.12;
+    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.055, len, 5), mat);
+    snout.rotation.z = -Math.PI / 2;
+    snout.position.set(headX + 0.1 + len * 0.25, headY - 0.02, 0);
+    animal.add(snout);
+  }
+
+  if (t.horns) {
+    const hLen = t.horns === 'wide' ? 0.2 : 0.14;
+    const hGeo = new THREE.ConeGeometry(0.028, hLen, 5);
+    [0.07, -0.07].forEach((hz) => {
+      const horn = new THREE.Mesh(hGeo, mat);
+      horn.position.set(headX, headY + 0.14, hz);
+      horn.rotation.x = hz > 0 ? 0.45 : -0.45;
+      animal.add(horn);
+    });
+  } else if (t.horn === 'nose') {
+    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 5), mat);
+    horn.rotation.z = -0.3;
+    horn.position.set(headX + 0.13, headY + 0.06, 0);
+    animal.add(horn);
+  } else if (t.antlers) {
+    const antGeo = new THREE.CylinderGeometry(0.015, 0.02, 0.24, 5);
+    [0.07, -0.07].forEach((az) => {
+      const ant = new THREE.Mesh(antGeo, mat);
+      ant.position.set(headX - 0.02, headY + 0.18, az);
+      ant.rotation.x = az > 0 ? 0.4 : -0.4;
+      animal.add(ant);
+    });
+  }
+
+  if (t.tusks) {
+    const tuskGeo = new THREE.ConeGeometry(0.018, 0.13, 5);
+    [0.05, -0.05].forEach((tz) => {
+      const tusk = new THREE.Mesh(tuskGeo, mat);
+      tusk.rotation.z = -0.8;
+      tusk.position.set(headX + 0.13, headY - 0.06, tz);
+      animal.add(tusk);
+    });
+  }
+
+  // Tail
+  if (t.tail && t.tail !== 'none') {
+    const tailLen = t.tail === 'long' ? 0.26 : t.tail === 'bushy' ? 0.2 : 0.12;
+    const tailR = t.tail === 'bushy' || t.tail === 'thick' ? 0.045 : 0.022;
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(tailR, tailR * 0.5, tailLen, 5), mat);
+    tail.rotation.z = 0.9;
+    tail.position.set(-0.2 * bs[0] - tailLen * 0.25, bodyY + 0.04, 0);
+    animal.add(tail);
+  }
+
+  // 4 legs
+  const legGeo = new THREE.CylinderGeometry(0.032, 0.025, legH, 6);
+  const lx = 0.13 * bs[0];
+  const lz = 0.09 * bs[2];
   [
-    [0.14, 0.11, 0.08],
-    [0.14, 0.11, -0.08],
-    [-0.14, 0.11, 0.08],
-    [-0.14, 0.11, -0.08],
+    [lx, legH * 0.5, lz],
+    [lx, legH * 0.5, -lz],
+    [-lx, legH * 0.5, lz],
+    [-lx, legH * 0.5, -lz],
   ].forEach(([x, y, z]) => {
     const leg = new THREE.Mesh(legGeo, mat);
     leg.position.set(x, y, z);
     animal.add(leg);
   });
 
+  animal.scale.setScalar(t.scale || 1);
   return animal;
 }
 
@@ -825,27 +1306,45 @@ function buildLoopZooRing() {
   const bright = silverMat(0.12, 0.97, 0xf0f4fa);
 
   const animals = [];
-  const count = 4;
-  const radius = 0.98;
-  for (let i = 0; i < count; i++) {
-    const animal = buildLowPolyAnimal(i % 3, i % 2 === 0 ? silver : bright);
-    animal.traverse((child) => {
-      if (child.isMesh) child.userData = { animalIndex: i };
-    });
-    root.add(animal);
-    const baseAngle = (i * Math.PI * 2) / count + 0.35;
-    animals.push({
-      animal,
-      baseAngle,
-      pos: new THREE.Vector3(Math.cos(baseAngle) * radius, 0, Math.sin(baseAngle) * radius),
-      yaw: -baseAngle - Math.PI / 2,
-      stridePhase: i * 1.2,
-      jumpStart: -10,
-      jumpHeight: 0.75,
-      onPath: false,
-      pathDist: 0,
-    });
-  }
+  let currentRadius = 1.05;
+
+  const syncAnimals = (animalNames, now = 0) => {
+    // Reset if cleared
+    if (animalNames.length < animals.length) {
+      animals.forEach((a) => root.remove(a.animal));
+      animals.length = 0;
+    }
+
+    // Add newly chained animals
+    for (let i = animals.length; i < animalNames.length; i++) {
+      const name = animalNames[i];
+      const animal = buildProceduralAnimal(name, i % 2 === 0 ? silver : bright);
+      animal.traverse((child) => {
+        if (child.isMesh) child.userData = { animalIndex: i };
+      });
+      root.add(animal);
+
+      const angle = (i * Math.PI * 2) / Math.max(1, animalNames.length) + 0.35;
+      animals.push({
+        animal,
+        baseAngle: angle,
+        pos: new THREE.Vector3(Math.cos(angle) * currentRadius, 0, Math.sin(angle) * currentRadius),
+        yaw: -angle - Math.PI / 2,
+        stridePhase: i * 1.2,
+        jumpStart: now,
+        jumpHeight: 0.72,
+        onPath: false,
+        pathDist: 0,
+      });
+    }
+
+    // Evenly space all animals around the circle (expanding radius slightly as zoo grows)
+    const n = animals.length;
+    currentRadius = Math.min(2.1, 0.95 + Math.max(0, n - 4) * 0.1);
+    for (let i = 0; i < n; i++) {
+      animals[i].baseAngle = (i * Math.PI * 2) / n + 0.35;
+    }
+  };
 
   // Faint UI arena boundary ring showing the expanded drawable stage area
   const arenaRing = new THREE.Mesh(
@@ -1016,6 +1515,7 @@ function buildLoopZooRing() {
 
   return {
     root,
+    syncAnimals,
     beginPath: (localX, localZ) => {
       pathPoints.length = 0;
       cumLen.length = 0;
@@ -1069,7 +1569,8 @@ function buildLoopZooRing() {
       lastPoseTime = idleTime;
 
       const followPath = hasCustomPath && Math.abs(phase) < 0.35;
-      const spin = phase * 2.4 + idleTime * 0.275;
+      const orbitAngularSpeed = 1.65 / Math.max(0.5, currentRadius);
+      const spin = phase * 2.4 + idleTime * orbitAngularSpeed;
 
       const steerTowardsYaw = (a, targetYaw, rate) => {
         let yawDiff = targetYaw - a.yaw;
@@ -1131,19 +1632,23 @@ function buildLoopZooRing() {
           }
         } else {
           const angle = a.baseAngle + spin;
-          const orbitX = Math.cos(angle) * radius;
-          const orbitZ = Math.sin(angle) * radius;
+          const orbitX = Math.cos(angle) * currentRadius;
+          const orbitZ = Math.sin(angle) * currentRadius;
           const dx = orbitX - a.pos.x;
           const dz = orbitZ - a.pos.z;
           const blend = Math.min(1, dt * 4.5);
+          const prevX = a.pos.x;
+          const prevZ = a.pos.z;
           a.pos.x += dx * blend;
           a.pos.z += dz * blend;
+          moveSpeed = Math.hypot(a.pos.x - prevX, a.pos.z - prevZ) / dt;
 
           steerTowardsYaw(a, -angle - Math.PI / 2, 6);
         }
 
-        a.stridePhase += moveSpeed * dt * 4.2;
-        const walkBounce = followPath && moveSpeed > 0.05 ? Math.abs(Math.sin(a.stridePhase)) * 0.085 : 0;
+        a.stridePhase += (followPath ? moveSpeed : Math.max(moveSpeed, 1.35)) * dt * 4.2;
+        const walkBounce =
+          !followPath || moveSpeed > 0.05 ? Math.abs(Math.sin(a.stridePhase)) * 0.085 : 0;
 
         let jumpY = 0;
         let jumpPitch = 0;
@@ -1163,23 +1668,35 @@ function buildLoopZooRing() {
 }
 
 const STATUE_SLOTS = [
-  { center: 0.22, targetX: 2.15, enterFrom: 14 },
-  { center: 0.38, targetX: -2.15, enterFrom: -14 },
-  { center: 0.54, targetX: 2.15, enterFrom: 14 },
-  { center: 0.70, targetX: -2.15, enterFrom: -14 },
+  { center: 0.2, targetX: 2.15, enterFrom: 14 },
+  { center: 0.4, targetX: -2.15, enterFrom: -14 },
+  { center: 0.6, targetX: 2.15, enterFrom: 14 },
+  { center: 0.8, targetX: -2.15, enterFrom: -14 },
 ];
 
-function StageCanvas({ scrollProgress }) {
+function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
   const containerRef = useRef(null);
   const progressRef = useRef(scrollProgress);
+  const loopZooRef = useRef(loopZooAnimals);
+  const syncLoopZooRef = useRef(null);
   const scheduleRenderRef = useRef(null);
   progressRef.current = scrollProgress;
+  loopZooRef.current = loopZooAnimals;
 
   useEffect(() => {
     if (scheduleRenderRef.current) {
       scheduleRenderRef.current();
     }
   }, [scrollProgress]);
+
+  useEffect(() => {
+    if (syncLoopZooRef.current) {
+      syncLoopZooRef.current(loopZooAnimals);
+    }
+    if (scheduleRenderRef.current) {
+      scheduleRenderRef.current();
+    }
+  }, [loopZooAnimals]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -1260,11 +1777,16 @@ function StageCanvas({ scrollProgress }) {
       buildLoopZooRing(),
     ];
     statues.forEach((s) => scene.add(s.root));
+    statues[3].syncAnimals(loopZooRef.current, 0);
 
     let rafId = null;
     let voxelStartTime = null;
     let activeStatueIdx = -1;
     const clock = new THREE.Clock();
+
+    syncLoopZooRef.current = (names) => {
+      statues[3].syncAnimals(names, clock.getElapsedTime());
+    };
 
     // Shared reusable objects for zero-allocation mouse interaction
     const raycaster = new THREE.Raycaster();
@@ -1287,7 +1809,7 @@ function StageCanvas({ scrollProgress }) {
       let activeWeight = 0;
       let anyVisible = false;
       let bestIdx = -1;
-      const halfWindow = 0.085;
+      const halfWindow = 0.105;
 
       statues.forEach((statue, i) => {
         const slot = STATUE_SLOTS[i];
@@ -1394,20 +1916,19 @@ function StageCanvas({ scrollProgress }) {
           scheduleRender();
         }
       } else if (activeStatueIdx === 2) {
-        // Voxel Destruction: grab & drag individual cubes
+        // Voxel Destruction: clicking any intact voxel explodes that local chunk
         raycaster.setFromCamera(pointerNdc, camera);
         const hits = raycaster.intersectObjects(statues[2].interactiveMeshes, false);
         if (hits.length > 0) {
           const hitMesh = hits[0].object;
           const idx = hitMesh.userData.cubeIndex;
-          draggedCube = statues[2].cubes[idx];
-          draggedCube.isDragged = true;
-          hitMesh.getWorldPosition(worldPos);
-          camera.getWorldDirection(camDir);
-          dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), worldPos);
-          renderer.domElement.style.cursor = 'grabbing';
-          renderer.domElement.style.touchAction = 'none';
-          scheduleRender();
+          const hitCube = statues[2].cubes[idx];
+          if (!hitCube.exploded) {
+            worldPos.copy(hits[0].point);
+            statues[2].root.worldToLocal(worldPos);
+            statues[2].triggerChunkExplosion(worldPos, now);
+            scheduleRender();
+          }
         }
       } else if (activeStatueIdx === 3) {
         // LoopZoo: start drawing a bright white path on the floor
@@ -1431,21 +1952,9 @@ function StageCanvas({ scrollProgress }) {
     };
 
     const handlePointerMove = (e) => {
-      if (draggedCube) {
+      if (isDrawingLoop && activeStatueIdx === 3) {
         updatePointerNdc(e);
         raycaster.setFromCamera(pointerNdc, camera);
-        if (raycaster.ray.intersectPlane(dragPlane, dragHitPoint)) {
-          const voxelRoot = statues[2].root;
-          voxelRoot.worldToLocal(dragHitPoint);
-          draggedCube.mesh.position.copy(dragHitPoint);
-          draggedCube.mesh.rotation.x += 0.06;
-          draggedCube.mesh.rotation.y += 0.08;
-          scheduleRender();
-        }
-      } else if (isDrawingLoop && activeStatueIdx === 3) {
-        updatePointerNdc(e);
-        raycaster.setFromCamera(pointerNdc, camera);
-        floorPlane.constant = isMobile ? -0.85 : 0;
         floorPlane.constant = isMobile ? -0.85 : 0;
         if (raycaster.ray.intersectPlane(floorPlane, dragHitPoint)) {
           statues[3].root.worldToLocal(dragHitPoint);
@@ -1464,22 +1973,6 @@ function StageCanvas({ scrollProgress }) {
         renderer.domElement.style.cursor = 'pointer';
         scheduleRender();
       }
-      if (!draggedCube) return;
-      // Persist the dragged offset relative to its current exploded base position
-      const slot = STATUE_SLOTS[2];
-      const norm = (progressRef.current - slot.center) / 0.085;
-      const entryPhase = Math.max(-1, Math.min(0, norm * 1.35));
-      const settleProgress =
-        voxelStartTime === null ? 0 : Math.min(1, (clock.getElapsedTime() - voxelStartTime) / 10);
-      const easeOut = 1 - Math.pow(1 - settleProgress, 3);
-      const expansion = Math.max(0.18, 1 - Math.abs(entryPhase) * 0.72) + easeOut * 0.28;
-
-      baseLocalPos.copy(draggedCube.dir).multiplyScalar(draggedCube.maxRadius * expansion);
-      baseLocalPos.y += 1.45;
-      draggedCube.draggedOffset.copy(draggedCube.mesh.position).sub(baseLocalPos);
-      draggedCube.isDragged = false;
-      draggedCube = null;
-      renderer.domElement.style.cursor = 'pointer';
     };
 
     renderer.domElement.style.cursor = 'pointer';

@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Header from './components/Header';
 import StageCanvas from './components/StageCanvas';
+import { findAnimal } from './data/animals';
 import resumePdf from './assets/Hakob_Atajyan_R.pdf';
 import './App.css';
 
 const PROJECT_SCENES = [
   {
     id: 'neurocraft',
-    center: 0.22,
+    center: 0.2,
     side: 'left',
     title: 'NeuroCraft: Autonomous Minecraft Agent',
     date: 'Nov 2026',
@@ -22,7 +23,7 @@ const PROJECT_SCENES = [
   },
   {
     id: 'vhde',
-    center: 0.38,
+    center: 0.4,
     side: 'right',
     title: 'Virtual Hardware Diagnostic Engine',
     date: 'Aug 2026',
@@ -36,14 +37,14 @@ const PROJECT_SCENES = [
   },
   {
     id: 'voxel',
-    center: 0.54,
+    center: 0.6,
     side: 'left',
     title: 'Voxel Destruction Simulator',
     date: 'Sep 2025 – Dec 2025',
     tech: ['JavaScript', 'Three.js', 'WebGL'],
     link: 'https://hakob3215.github.io/DestructionSimulator/',
     linkLabel: 'Launch Live Demo',
-    hint: 'Interactive · Drag the model',
+    hint: 'Interactive · Click the model',
     description: [
       'Built a custom web physics engine simulating rigid body dynamics, gravity, and radial impulses to model real-time structural collapse without external libraries.',
       'Achieved 60 FPS rendering of 10,000+ voxels via Geometry Instancing and a dynamic state-swapping algorithm converting static geometry to interactive debris upon impact.',
@@ -52,7 +53,7 @@ const PROJECT_SCENES = [
   },
   {
     id: 'loopzoo',
-    center: 0.70,
+    center: 0.8,
     side: 'right',
     title: 'LoopZoo',
     date: 'Apr 2025 – Jun 2025',
@@ -68,9 +69,9 @@ const PROJECT_SCENES = [
   }
 ];
 
-const SCENE_STOPS = [0, 0.22, 0.38, 0.54, 0.70, 0.91];
+const SCENE_STOPS = [0, 0.2, 0.4, 0.6, 0.8, 1.0];
 
-function getSceneMetrics(progress, center, halfWindow = 0.085) {
+function getSceneMetrics(progress, center, halfWindow = 0.105) {
   const dist = progress - center;
   const absDist = Math.abs(dist);
   const opacity = Math.max(0, Math.min(1, 1 - Math.pow(absDist / halfWindow, 2.2)));
@@ -80,6 +81,9 @@ function getSceneMetrics(progress, center, halfWindow = 0.085) {
 
 function App() {
   const [scrollProgress, setScrollProgress] = useState(0);
+  const [loopZooAnimals, setLoopZooAnimals] = useState([]);
+  const [zooInput, setZooInput] = useState('');
+  const [zooFeedback, setZooFeedback] = useState('');
   const scrollProgressRef = useRef(0);
   scrollProgressRef.current = scrollProgress;
   const targetSceneIdxRef = useRef(0);
@@ -92,16 +96,13 @@ function App() {
       cancelAnimationFrame(animRafRef.current);
       animRafRef.current = null;
     }
+    document.documentElement.style.scrollSnapType = '';
     isProgrammaticRef.current = false;
   }, []);
 
   const scrollToProgress = useCallback(
-    (targetProgress, duration = 2000) => {
+    (targetProgress, duration = 650) => {
       cancelAutoScroll();
-      if (settleTimerRef.current) {
-        clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = null;
-      }
 
       const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
       if (maxScroll <= 0) {
@@ -133,6 +134,8 @@ function App() {
       if (Math.abs(distance) < 2) return;
 
       isProgrammaticRef.current = true;
+      // Disable native snap during programmatic animation so it glides smoothly
+      document.documentElement.style.scrollSnapType = 'none';
       const startTime = performance.now();
 
       const easeInOutCubic = (t) =>
@@ -141,14 +144,16 @@ function App() {
       const step = (now) => {
         const elapsed = now - startTime;
         const t = Math.min(1, elapsed / duration);
-        window.scrollTo(0, startY + distance * easeInOutCubic(t));
+        window.scrollTo({
+          top: startY + distance * easeInOutCubic(t),
+          behavior: 'instant',
+        });
         if (t < 1) {
           animRafRef.current = requestAnimationFrame(step);
         } else {
           animRafRef.current = null;
-          setTimeout(() => {
-            isProgrammaticRef.current = false;
-          }, 80);
+          document.documentElement.style.scrollSnapType = '';
+          isProgrammaticRef.current = false;
         }
       };
 
@@ -167,25 +172,13 @@ function App() {
         if (maxScroll <= 0) return;
         const p = Math.max(0, Math.min(1, window.scrollY / maxScroll));
         setScrollProgress(p);
-
-        // Auto-settle onto nearest scene stop once user stops scrolling
-        if (!isProgrammaticRef.current) {
-          if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-          settleTimerRef.current = setTimeout(() => {
-            const nearest = SCENE_STOPS.reduce(
-              (best, stop) => (Math.abs(p - stop) < Math.abs(p - best) ? stop : best),
-              SCENE_STOPS[0]
-            );
-            if (Math.abs(p - nearest) > 0.004 && Math.abs(p - nearest) < 0.09) {
-              scrollToProgress(nearest, 480);
-            }
-          }, 180);
-        }
       });
     };
 
-    const onUserInput = () => {
-      if (isProgrammaticRef.current) cancelAutoScroll();
+    const onUserInput = (e) => {
+      if (!isProgrammaticRef.current) return;
+      if (e.type === 'wheel' && Math.abs(e.deltaY) < 6) return;
+      cancelAutoScroll();
     };
 
     onScroll();
@@ -198,10 +191,9 @@ function App() {
       window.removeEventListener('resize', onScroll);
       window.removeEventListener('wheel', onUserInput);
       window.removeEventListener('touchstart', onUserInput);
-      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
       cancelAutoScroll();
     };
-  }, [cancelAutoScroll, scrollToProgress]);
+  }, [cancelAutoScroll]);
 
   const currentSceneIndex = SCENE_STOPS.reduce(
     (bestIdx, stop, idx) =>
@@ -222,18 +214,19 @@ function App() {
         Math.min(SCENE_STOPS.length - 1, targetSceneIdxRef.current + delta)
       );
       targetSceneIdxRef.current = nextIdx;
-      scrollToProgress(SCENE_STOPS[nextIdx], 1600);
+      scrollToProgress(SCENE_STOPS[nextIdx], 650);
     },
     [scrollToProgress]
   );
 
-  // Keyboard navigation (ArrowDown/PageDown & ArrowUp/PageUp)
+  // Keyboard navigation (ArrowDown/ArrowRight/PageDown & ArrowUp/ArrowLeft/PageUp)
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') {
         e.preventDefault();
         stepScene(1);
-      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
         stepScene(-1);
       }
@@ -246,25 +239,60 @@ function App() {
   const heroOpacity = Math.max(0, Math.min(1, 1 - scrollProgress / 0.12));
   const heroTranslateY = -scrollProgress * 220;
 
-  // Background / Info scene (0.82 -> 1.00): stays fully opaque at the bottom
-  const infoMetrics = getSceneMetrics(scrollProgress, 0.91, 0.13);
-  const infoOpacity = scrollProgress >= 0.91 ? 1 : infoMetrics.opacity;
-  const infoTranslateY = scrollProgress >= 0.91 ? 0 : infoMetrics.norm * -40;
+  // Background / Info scene (0.88 -> 1.00): stays fully opaque at the bottom
+  const infoMetrics = getSceneMetrics(scrollProgress, 1.0, 0.14);
+  const infoOpacity = scrollProgress >= 0.98 ? 1 : infoMetrics.opacity;
+  const infoTranslateY = scrollProgress >= 0.98 ? 0 : infoMetrics.norm * -40;
+
+  const lastZooAnimal = loopZooAnimals[loopZooAnimals.length - 1] || null;
+  const requiredZooLetter = lastZooAnimal ? lastZooAnimal[lastZooAnimal.length - 1] : null;
+  const isFirstLetterWrong = Boolean(
+    requiredZooLetter && zooInput.length > 0 && zooInput[0].toLowerCase() !== requiredZooLetter
+  );
+
+  const handleZooSubmit = (e) => {
+    e.preventDefault();
+    const trimmed = zooInput.trim();
+    if (!trimmed) return;
+    if (requiredZooLetter && trimmed[0].toLowerCase() !== requiredZooLetter) {
+      setZooFeedback(`Must start with "${requiredZooLetter.toUpperCase()}"`);
+      return;
+    }
+    const found = findAnimal(trimmed);
+    if (!found) {
+      setZooFeedback(`"${trimmed}" isn't in the zoo catalog`);
+      return;
+    }
+    if (loopZooAnimals.includes(found.name)) {
+      setZooFeedback(`${found.name} is already in the circle!`);
+      return;
+    }
+    setLoopZooAnimals((prev) => [...prev, found.name]);
+    setZooInput('');
+    setZooFeedback('');
+  };
 
   return (
     <div className="App">
       <Header
-        onNavigate={scrollToProgress}
+        onNavigate={(prog) => {
+          const idx = SCENE_STOPS.indexOf(prog);
+          if (idx !== -1) targetSceneIdxRef.current = idx;
+          scrollToProgress(prog, 700);
+        }}
         currentSceneIndex={currentSceneIndex}
         totalScenes={SCENE_STOPS.length}
         onPrev={() => stepScene(-1)}
         onNext={() => stepScene(1)}
       />
 
-      {/* Tall invisible scroll track driving the single stage */}
+      {/* Native CSS scroll-snap track driving the single stage */}
       <div className="scroll-track">
+        {SCENE_STOPS.map((stop) => (
+          <div key={stop} className="snap-stop" aria-hidden="true" />
+        ))}
         <div className="stage-viewport">
-          <StageCanvas scrollProgress={scrollProgress} />
+          <StageCanvas scrollProgress={scrollProgress} loopZooAnimals={loopZooAnimals} />
 
           {/* Scene 0: Hero */}
           <div
@@ -281,8 +309,8 @@ function App() {
               for CS M152A Digital Design Lab
             </p>
             <div className="hero-actions">
-              <button type="button" className="btn-silver" onClick={() => scrollToProgress(0.22)}>
-                Enter Stage &darr;
+              <button type="button" className="btn-silver" onClick={() => scrollToProgress(0.2)}>
+                Projects &darr;
               </button>
               <a href={resumePdf} target="_blank" rel="noopener noreferrer" className="btn-glass">
                 Resume (PDF)
@@ -352,6 +380,76 @@ function App() {
             );
           })}
 
+          {/* LoopZoo AI-Chat-Style Input Above the 3D Arena */}
+          {(() => {
+            const { opacity, norm } = getSceneMetrics(scrollProgress, 0.8);
+            return (
+              <div
+                className="stage-overlay zoo-stage-header"
+                style={{
+                  opacity,
+                  transform: `translate(-50%, 0) translateX(${norm * 60}px)`,
+                  pointerEvents: opacity > 0.25 ? 'auto' : 'none',
+                }}
+              >
+                <form className="zoo-form" onSubmit={handleZooSubmit}>
+                  <div className="zoo-input-wrap">
+                    <div className="zoo-input-mirror" aria-hidden="true">
+                      {zooInput.length > 0 ? (
+                        <>
+                          <span className={isFirstLetterWrong ? 'is-wrong-letter' : ''}>
+                            {zooInput[0]}
+                          </span>
+                          <span>{zooInput.slice(1)}</span>
+                        </>
+                      ) : (
+                        <span className="zoo-placeholder">
+                          {requiredZooLetter
+                            ? `Type an animal (${requiredZooLetter.toUpperCase()}...)`
+                            : 'Type an animal name'}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      className="zoo-input"
+                      value={zooInput}
+                      onChange={(e) => {
+                        setZooInput(e.target.value);
+                        if (zooFeedback) setZooFeedback('');
+                      }}
+                      aria-label="Type an animal name"
+                      autoComplete="off"
+                      spellCheck="false"
+                    />
+                    <button
+                      type="submit"
+                      className="zoo-submit-circle"
+                      aria-label="Spawn animal"
+                      disabled={!zooInput.trim()}
+                    >
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M12 19V5" />
+                        <path d="m5 12 7-7 7 7" />
+                      </svg>
+                    </button>
+                  </div>
+                </form>
+                {zooFeedback && <div className="zoo-feedback">{zooFeedback}</div>}
+              </div>
+            );
+          })()}
+
           {/* Scene 5: Education, Experience & Skills */}
           <div
             className="stage-overlay stage-info"
@@ -379,10 +477,10 @@ function App() {
                 <p className="info-line">UCLA CS M152A (Digital Design Lab) &middot; Sep 2026 – Present</p>
                 <p className="info-muted">Verilog HDL, RTL simulation, Artix-7 FPGA synthesis in Vivado</p>
                 <p className="info-line" style={{ marginTop: '10px' }}>
-                  ANS Construction &middot; Expense Management (2023)
+                  ANS Construction &middot; Expense Management (2026)
                 </p>
                 <p className="info-muted">
-                  Automated PDF invoice extraction and cost tracking using Python &amp; Pandas
+                  Drafted CAD floor plans and site height maps for construction projects
                 </p>
               </div>
 

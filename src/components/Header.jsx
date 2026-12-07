@@ -2,11 +2,11 @@ import React from 'react';
 import resumePdf from '../assets/Hakob_Atajyan_R.pdf';
 
 const NAV_ITEMS = [
-  { label: 'NeuroCraft', progress: 0.22, sceneIdx: 1 },
-  { label: 'VHDE', progress: 0.38, sceneIdx: 2 },
-  { label: 'Voxel Sim', progress: 0.54, sceneIdx: 3 },
-  { label: 'LoopZoo', progress: 0.70, sceneIdx: 4 },
-  { label: 'Background', progress: 0.91, sceneIdx: 5 },
+  { label: 'NeuroCraft', progress: 0.2, sceneIdx: 1 },
+  { label: 'VHDE', progress: 0.4, sceneIdx: 2 },
+  { label: 'Voxel Sim', progress: 0.6, sceneIdx: 3 },
+  { label: 'LoopZoo', progress: 0.8, sceneIdx: 4 },
+  { label: 'Background', progress: 1.0, sceneIdx: 5 },
 ];
 
 function Header({ onNavigate, currentSceneIndex, totalScenes, onPrev, onNext }) {

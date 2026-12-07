@@ -20,8 +20,8 @@
 }
 
 html {
-  scroll-behavior: smooth;
   background-color: var(--bg-primary);
+  scroll-snap-type: y mandatory;
   color: var(--text-primary);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
