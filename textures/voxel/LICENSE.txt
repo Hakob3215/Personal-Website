@@ -1,0 +1,6 @@
+﻿Trailers Vision Resource Pack (v4.7.0)
+Authors: Roxtro, DiamondIsntHere
+Source: https://modrinth.com/resourcepack/trailers-vision
+License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+player_skin.png: User's personal custom Minecraft skin.
