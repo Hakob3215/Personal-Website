@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { findAnimal } from '../data/animals';
+import { getThinkerVoxelLayout } from '../data/thinkerVoxels';
 
 function silverMat(roughness = 0.2, metalness = 0.94, color = 0xdbe2ec) {
   return new THREE.MeshStandardMaterial({
@@ -10,28 +11,1072 @@ function silverMat(roughness = 0.2, metalness = 0.94, color = 0xdbe2ec) {
   });
 }
 
+const VOXEL_TEX_BASE = `${import.meta.env.BASE_URL}textures/voxel/`;
+
+function loadVoxelImage(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = `${VOXEL_TEX_BASE}${file}`;
+  });
+}
+
+function makePixelCanvasTexture(w, h, fallbackColor, setupFn) {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (fallbackColor) {
+    ctx.fillStyle = fallbackColor;
+    ctx.fillRect(0, 0, w, h);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  if (setupFn) setupFn(tex);
+  return { canvas, ctx, tex };
+}
+
+function multiplyTintRGB(ctx, w, h, rgb) {
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const tr = rgb[0] / 255;
+  const tg = rgb[1] / 255;
+  const tb = rgb[2] / 255;
+  for (let i = 0; i < d.length; i += 4) {
+    d[i] = Math.round(d[i] * tr);
+    d[i + 1] = Math.round(d[i + 1] * tg);
+    d[i + 2] = Math.round(d[i + 2] * tb);
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+function createVoxelPackMaterials() {
+  const PLAINS_GRASS = [106, 168, 82];
+  const PLAINS_FOLIAGE = [76, 148, 46];
+  const PLAINS_WATER = [58, 108, 206];
+
+  const loadSimpleMat = (file, fallbackColor, extra = {}) => {
+    const { ctx, tex } = makePixelCanvasTexture(16, 16, fallbackColor);
+    loadVoxelImage(file).then((img) => {
+      if (!img) return;
+      ctx.clearRect(0, 0, 16, 16);
+      ctx.drawImage(img, 0, 0, 16, 16);
+      tex.needsUpdate = true;
+    });
+    return new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.92,
+      metalness: 0.0,
+      ...extra,
+    });
+  };
+
+  // Grass top + grass side (composite grass_block_side + Plains-tinted overlay)
+  const grassTopObj = makePixelCanvasTexture(16, 16, '#539e43');
+  loadVoxelImage('grass_block_top.png').then((img) => {
+    if (!img) return;
+    grassTopObj.ctx.clearRect(0, 0, 16, 16);
+    grassTopObj.ctx.drawImage(img, 0, 0, 16, 16);
+    multiplyTintRGB(grassTopObj.ctx, 16, 16, PLAINS_GRASS);
+    grassTopObj.tex.needsUpdate = true;
+  });
+
+  const grassSideObj = makePixelCanvasTexture(16, 16, '#734f35');
+  Promise.all([
+    loadVoxelImage('grass_block_side.png'),
+    loadVoxelImage('grass_block_side_overlay.png'),
+  ]).then(([baseImg, overlayImg]) => {
+    if (!baseImg) return;
+    grassSideObj.ctx.clearRect(0, 0, 16, 16);
+    grassSideObj.ctx.drawImage(baseImg, 0, 0, 16, 16);
+    if (overlayImg) {
+      const ov = document.createElement('canvas');
+      ov.width = 16;
+      ov.height = 16;
+      const octx = ov.getContext('2d');
+      octx.drawImage(overlayImg, 0, 0, 16, 16);
+      multiplyTintRGB(octx, 16, 16, PLAINS_GRASS);
+      grassSideObj.ctx.drawImage(ov, 0, 0);
+    }
+    grassSideObj.tex.needsUpdate = true;
+  });
+
+  const dirtMat = loadSimpleMat('dirt.png', '#734f35');
+  const grassTopMat = new THREE.MeshStandardMaterial({
+    map: grassTopObj.tex,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+  const grassSideMat = new THREE.MeshStandardMaterial({
+    map: grassSideObj.tex,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
+  // Oak leaves (alphaTest Fancy leaves with Plains foliage tint)
+  const leavesObj = makePixelCanvasTexture(16, 16, '#387c33');
+  loadVoxelImage('oak_leaves.png').then((img) => {
+    if (!img) return;
+    leavesObj.ctx.clearRect(0, 0, 16, 16);
+    leavesObj.ctx.drawImage(img, 0, 0, 16, 16);
+    multiplyTintRGB(leavesObj.ctx, 16, 16, PLAINS_FOLIAGE);
+    leavesObj.tex.needsUpdate = true;
+  });
+  const leavesMat = new THREE.MeshStandardMaterial({
+    map: leavesObj.tex,
+    alphaTest: 0.5,
+    side: THREE.DoubleSide,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
+  // Water: 16x16 water_still.png tinted with Plains water blue
+  const makeWaterMat = (repX, repY) => {
+    const wObj = makePixelCanvasTexture(16, 16, '#2b8ec2', (t) => {
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(repX, repY);
+    });
+    loadVoxelImage('water_still.png').then((img) => {
+      if (!img) return;
+      wObj.ctx.clearRect(0, 0, 16, 16);
+      wObj.ctx.drawImage(img, 0, 0, 16, 16, 0, 0, 16, 16);
+      multiplyTintRGB(wObj.ctx, 16, 16, PLAINS_WATER);
+      wObj.tex.needsUpdate = true;
+    });
+    return new THREE.MeshStandardMaterial({
+      map: wObj.tex,
+      transparent: true,
+      opacity: 0.78,
+      roughness: 0.14,
+      metalness: 0.18,
+    });
+  };
+
+  const oakLogSideMat = loadSimpleMat('oak_log.png', '#5e3f27');
+  const oakLogTopMat = loadSimpleMat('oak_log_top.png', '#9f7848');
+  const planksMat = loadSimpleMat('oak_planks.png', '#c49660');
+  const craftTopMat = loadSimpleMat('crafting_table_top.png', '#7a5230');
+  const craftFrontMat = loadSimpleMat('crafting_table_front.png', '#8c613a');
+  const craftSideMat = loadSimpleMat('crafting_table_side.png', '#8c613a');
+
+  const tntSideMat = loadSimpleMat('tnt_side.png', '#d63b2f');
+  const tntTopMat = loadSimpleMat('tnt_top.png', '#c4362a');
+  const tntBottomMat = loadSimpleMat('tnt_bottom.png', '#c4362a');
+
+  const glowObj = makePixelCanvasTexture(16, 16, '#ffbe5c');
+  loadVoxelImage('glowstone.png').then((img) => {
+    if (!img) return;
+    glowObj.ctx.clearRect(0, 0, 16, 16);
+    glowObj.ctx.drawImage(img, 0, 0, 16, 16);
+    glowObj.tex.needsUpdate = true;
+  });
+  const windowLitMat = new THREE.MeshStandardMaterial({
+    map: glowObj.tex,
+    emissiveMap: glowObj.tex,
+    emissive: 0xffc66e,
+    emissiveIntensity: 0.28,
+    roughness: 0.65,
+    metalness: 0.0,
+  });
+
+  // Nether portal sheet (crop top 16x16 frame from 16x512 strip)
+  const portalObj = makePixelCanvasTexture(16, 16, '#7b2cbf', (t) => {
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(2, 3);
+  });
+  loadVoxelImage('nether_portal.png').then((img) => {
+    if (!img) return;
+    portalObj.ctx.clearRect(0, 0, 16, 16);
+    portalObj.ctx.drawImage(img, 0, 0, 16, 16, 0, 0, 16, 16);
+    portalObj.tex.needsUpdate = true;
+  });
+  const netherPortalMat = new THREE.MeshStandardMaterial({
+    map: portalObj.tex,
+    emissiveMap: portalObj.tex,
+    emissive: 0x8b3dff,
+    emissiveIntensity: 0.55,
+    transparent: true,
+    opacity: 0.86,
+    side: THREE.DoubleSide,
+    roughness: 0.35,
+    metalness: 0.0,
+  });
+
+  // Torch sliced cleanly from 16x16 torch.png (2x10 stem + flame at x=7..8, y=6..15)
+  const torchSideObj = makePixelCanvasTexture(2, 10, '#8f6338');
+  const torchTopObj = makePixelCanvasTexture(2, 2, '#ffd059');
+  loadVoxelImage('torch.png').then((img) => {
+    if (!img) return;
+    torchSideObj.ctx.clearRect(0, 0, 2, 10);
+    torchSideObj.ctx.drawImage(img, 7, 6, 2, 10, 0, 0, 2, 10);
+    torchSideObj.tex.needsUpdate = true;
+    torchTopObj.ctx.clearRect(0, 0, 2, 2);
+    torchTopObj.ctx.drawImage(img, 7, 6, 2, 2, 0, 0, 2, 2);
+    torchTopObj.tex.needsUpdate = true;
+  });
+  const torchSideMat = new THREE.MeshStandardMaterial({
+    map: torchSideObj.tex,
+    emissiveMap: torchSideObj.tex,
+    emissive: 0xffa642,
+    emissiveIntensity: 0.12,
+    roughness: 0.78,
+  });
+  const torchTopMat = new THREE.MeshStandardMaterial({
+    map: torchTopObj.tex,
+    emissiveMap: torchTopObj.tex,
+    emissive: 0xffc85c,
+    emissiveIntensity: 0.55,
+    roughness: 0.5,
+  });
+
+  const spriteMat = (file, fallbackColor) =>
+    loadSimpleMat(file, fallbackColor, {
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.9,
+    });
+
+  return {
+    grass: [grassSideMat, grassSideMat, grassTopMat, dirtMat, grassSideMat, grassSideMat],
+    dirt: dirtMat,
+    stone: loadSimpleMat('stone.png', '#67707d'),
+    stoneBricks: loadSimpleMat('stone_bricks.png', '#6e7680'),
+    obsidian: loadSimpleMat('obsidian.png', '#1a1226', { roughness: 0.78 }),
+    netherPortal: netherPortalMat,
+    portalTex: portalObj.tex,
+    bedrock: loadSimpleMat('bedrock.png', '#22262e', { roughness: 0.94 }),
+    diamond: loadSimpleMat('diamond_ore.png', '#4ae6eb', { roughness: 0.78 }),
+    gold: loadSimpleMat('gold_ore.png', '#e8b84b', { roughness: 0.8 }),
+    sand: loadSimpleMat('sand.png', '#d4bc84'),
+    oakLog: [oakLogSideMat, oakLogSideMat, oakLogTopMat, oakLogTopMat, oakLogSideMat, oakLogSideMat],
+    leaves: leavesMat,
+    planks: planksMat,
+    cobble: loadSimpleMat('cobblestone.png', '#87909c'),
+    roofDark: loadSimpleMat('spruce_planks.png', '#5a4028'),
+    windowLit: windowLitMat,
+    craftingTable: [craftSideMat, craftSideMat, craftTopMat, planksMat, craftFrontMat, craftSideMat],
+    waterPond: makeWaterMat(3, 5),
+    waterBlock: makeWaterMat(1, 1),
+    torch: [torchSideMat, torchSideMat, torchTopMat, dirtMat, torchSideMat, torchSideMat],
+    sapling: spriteMat('oak_sapling.png', '#4b8c3b'),
+    poppy: spriteMat('poppy.png', '#d94848'),
+    dandelion: spriteMat('dandelion.png', '#f0c946'),
+    cornflower: spriteMat('cornflower.png', '#59b8e6'),
+    tnt: [tntSideMat, tntSideMat, tntTopMat, tntBottomMat, tntSideMat, tntSideMat],
+    tntFlash: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.95,
+      roughness: 0.3,
+    }),
+  };
+}
+
+function createCharacterSkinMaterials() {
+  const faceSlots = [];
+  const sliceFace = (sx, sy, sw, sh, ox, oy, fallbackColor) => {
+    const obj = makePixelCanvasTexture(sw, sh, fallbackColor);
+    faceSlots.push({ obj, sx, sy, sw, sh, ox, oy });
+    return new THREE.MeshStandardMaterial({
+      map: obj.tex,
+      roughness: 0.74,
+      metalness: 0.04,
+    });
+  };
+
+  // Full 64x64 wide skin layout (user's custom player_skin.png with outer overlay layers)
+  const head = [
+    sliceFace(16, 8, 8, 8, 48, 8, '#c89675'), // +X left
+    sliceFace(0, 8, 8, 8, 32, 8, '#c89675'),  // -X right
+    sliceFace(8, 0, 8, 8, 40, 0, '#2f1f13'),  // +Y top
+    sliceFace(16, 0, 8, 8, 48, 0, '#b58262'), // -Y bottom
+    sliceFace(8, 8, 8, 8, 40, 8, '#c89675'),  // +Z front
+    sliceFace(24, 8, 8, 8, 56, 8, '#2f1f13'), // -Z back
+  ];
+
+  const torso = [
+    sliceFace(28, 20, 4, 12, 28, 36, '#00a6a6'), // +X
+    sliceFace(16, 20, 4, 12, 16, 36, '#00a6a6'), // -X
+    sliceFace(20, 16, 8, 4, 20, 32, '#00a6a6'),  // +Y
+    sliceFace(28, 16, 8, 4, 28, 32, '#009797'),  // -Y
+    sliceFace(20, 20, 8, 12, 20, 36, '#00a6a6'), // +Z front
+    sliceFace(32, 20, 8, 12, 32, 36, '#00a6a6'), // -Z back
+  ];
+
+  // Right Arm (-X in Three.js) -> leftArm mesh
+  const rightArmMat = [
+    sliceFace(48, 20, 4, 12, 48, 36, '#c89675'),
+    sliceFace(40, 20, 4, 12, 40, 36, '#c89675'),
+    sliceFace(44, 16, 4, 4, 44, 32, '#00a6a6'),
+    sliceFace(48, 16, 4, 4, 48, 32, '#b88565'),
+    sliceFace(44, 20, 4, 12, 44, 36, '#c89675'),
+    sliceFace(52, 20, 4, 12, 52, 36, '#c89675'),
+  ];
+
+  // Left Arm (+X in Three.js) -> rightArm mesh (holds diamond axe)
+  const leftArmMat = [
+    sliceFace(40, 52, 4, 12, 56, 52, '#c89675'),
+    sliceFace(32, 52, 4, 12, 48, 52, '#c89675'),
+    sliceFace(36, 48, 4, 4, 52, 48, '#00a6a6'),
+    sliceFace(40, 48, 4, 4, 56, 48, '#b88565'),
+    sliceFace(36, 52, 4, 12, 52, 52, '#c89675'),
+    sliceFace(44, 52, 4, 12, 60, 52, '#c89675'),
+  ];
+
+  // Right Leg (-X) -> leftLeg mesh
+  const rightLegMat = [
+    sliceFace(8, 20, 4, 12, 8, 36, '#3c44aa'),
+    sliceFace(0, 20, 4, 12, 0, 36, '#3c44aa'),
+    sliceFace(4, 16, 4, 4, 4, 32, '#3c44aa'),
+    sliceFace(8, 16, 4, 4, 8, 32, '#404040'),
+    sliceFace(4, 20, 4, 12, 4, 36, '#3c44aa'),
+    sliceFace(12, 20, 4, 12, 12, 36, '#3c44aa'),
+  ];
+
+  // Left Leg (+X) -> rightLeg mesh
+  const leftLegMat = [
+    sliceFace(24, 52, 4, 12, 8, 52, '#3c44aa'),
+    sliceFace(16, 52, 4, 12, 0, 52, '#3c44aa'),
+    sliceFace(20, 48, 4, 4, 4, 48, '#3c44aa'),
+    sliceFace(24, 48, 4, 4, 8, 48, '#404040'),
+    sliceFace(20, 52, 4, 12, 4, 52, '#3c44aa'),
+    sliceFace(28, 52, 4, 12, 12, 52, '#3c44aa'),
+  ];
+
+  loadVoxelImage('player_skin.png').then((img) => {
+    if (!img) return;
+    faceSlots.forEach(({ obj, sx, sy, sw, sh, ox, oy }) => {
+      obj.ctx.clearRect(0, 0, sw, sh);
+      obj.ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      obj.ctx.drawImage(img, ox, oy, sw, sh, 0, 0, sw, sh);
+      obj.tex.needsUpdate = true;
+    });
+  });
+
+  return { head, torso, rightArmMat, leftArmMat, rightLegMat, leftLegMat };
+}
+
+function buildPixelItem(file, px, gripX = 2, gripY = 13) {
+  const group = new THREE.Group();
+  const itemPx = 0.72 * px;
+  const maxPixels = 256;
+  const pixelGeo = new THREE.BoxGeometry(1.1 * itemPx, itemPx, itemPx);
+  const pixelMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.55,
+    metalness: 0.08,
+  });
+  const inst = new THREE.InstancedMesh(pixelGeo, pixelMat, maxPixels);
+  inst.count = 0;
+  inst.castShadow = true;
+  inst.userData = { part: 'rightArm' };
+  group.add(inst);
+
+  loadVoxelImage(file).then((img) => {
+    if (!img) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 16;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, 16, 16);
+    const data = ctx.getImageData(0, 0, 16, 16).data;
+    const m4 = new THREE.Matrix4();
+    const col = new THREE.Color();
+    let count = 0;
+    for (let iy = 0; iy < 16; iy++) {
+      for (let ix = 0; ix < 16; ix++) {
+        const off = (iy * 16 + ix) * 4;
+        if (data[off + 3] <= 128) continue;
+        // Anchor handle grip (gripX, gripY) to (0,0,0), extending forward (+Z) and up (+Y)
+        const pz = (ix - gripX) * itemPx;
+        const py = (gripY - iy) * itemPx;
+        m4.makeTranslation(0, py, pz);
+        inst.setMatrixAt(count, m4);
+        col.setRGB(data[off] / 255, data[off + 1] / 255, data[off + 2] / 255, THREE.SRGBColorSpace);
+        inst.setColorAt(count, col);
+        count++;
+      }
+    }
+    inst.count = count;
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  });
+
+  return group;
+}
+
 /**
- * Accurate Minecraft Player proportions:
- * Head: 8x8x8, Torso: 8x12x4, Arms (x2): 4x12x4, Legs (x2): 4x12x4
- * Animated to a mid-walk standstill as it reaches center.
+ * NeuroCraft 3D Diorama: Expanded chunk (23x18) using Trailers Vision (CC-BY-4.0)
+ * textures + user's personal custom player skin, cave tunnel (cobblestone mining),
+ * animated obsidian Nether Portal (glowstone runs), waterfall & sand pond, 6 harvestable
+ * trees, and a permanent two-story timber & stone lodge with smoking chimney.
  */
 function buildNeuroCraftPlayer() {
   const root = new THREE.Group();
-  const px = 0.088;
-  const silver = silverMat(0.18, 0.94, 0xdce3ee);
-  const bright = silverMat(0.12, 0.97, 0xf2f6fc);
+  const mat = createVoxelPackMaterials();
+  const charMat = createCharacterSkinMaterials();
+  const frameMetal = silverMat(0.36, 0.86, 0x161a22);
 
-  // 6 individual body-part meshes positioned directly by the Verlet ragdoll skeleton
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(8 * px, 12 * px, 4 * px), bright);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(8 * px, 8 * px, 8 * px), bright);
-  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), silver);
-  const rightArm = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), silver);
-  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), silver);
-  const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), silver);
+  // --- 1. Expanded Cutaway Chunk Geometry & Heightmap (23x18 grid, zero seams) ---
+  const GRID_X = 23;
+  const GRID_Z = 18;
+  const b = 0.162;
+  const halfX = 11;
+  const halfZ = 8.5;
+  const baseOffset = 0.06;
+  const chunkW = GRID_X * b;
+  const chunkD = GRID_Z * b;
 
-  [torso, head, leftArm, rightArm, leftLeg, rightLeg].forEach((m) => {
+  const cellToX = (gx) => (gx - halfX) * b;
+  const cellToZ = (gz) => (gz - halfZ) * b;
+  const xToCell = (x) => Math.max(0, Math.min(GRID_X - 1, Math.round(x / b + halfX)));
+  const zToCell = (z) => Math.max(0, Math.min(GRID_Z - 1, Math.round(z / b + halfZ)));
+
+  const diorama = new THREE.Group();
+  root.add(diorama);
+
+  // Sleek dark brushed-metal diorama plinth base
+  const plinth = new THREE.Mesh(
+    new THREE.BoxGeometry(chunkW + 0.1, baseOffset, chunkD + 0.1),
+    frameMetal
+  );
+  plinth.position.y = baseOffset * 0.5;
+  plinth.receiveShadow = true;
+  plinth.castShadow = true;
+  diorama.add(plinth);
+
+  const heightMap = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(3));
+  const waterSet = new Set();
+
+  for (let gx = 0; gx < GRID_X; gx++) {
+    for (let gz = 0; gz < GRID_Z; gz++) {
+      if (gx <= 4 && gz <= 3) {
+        heightMap[gx][gz] = 5; // back-left alpine meadow ridge
+      } else if (gx === 5 && gz <= 5) {
+        heightMap[gx][gz] = 4; // stepped ridge & cave approach
+      } else if (gx >= 16 && gz <= 4) {
+        heightMap[gx][gz] = 4; // back-right Nether Portal bluff
+      } else if (gx >= 1 && gx <= 4 && gz >= 9 && gz <= 13) {
+        heightMap[gx][gz] = 2; // sunken pond basin
+        waterSet.add(`${gx},${gz}`);
+      } else {
+        heightMap[gx][gz] = 3;
+      }
+    }
+  }
+
+  // Carved Stone Cave Hillside at (gz=4..6, gx=0..4) + Open Cave Tunnel at (4,5) -> (3,5)
+  for (let gx = 0; gx <= 4; gx++) {
+    heightMap[gx][4] = 6;
+  }
+  heightMap[0][5] = 6;
+  heightMap[1][5] = 6;
+  heightMap[2][5] = 6;
+  heightMap[3][5] = 4; // interior tunnel floor
+  heightMap[4][5] = 4; // open cave mouth floor
+  heightMap[0][6] = 5;
+  heightMap[1][6] = 5;
+  heightMap[3][6] = 6; // stone side wall
+  heightMap[4][6] = 5; // stepped front cave cheek
+
+  // Carved waterfall spill channel (2,6) -> (2,7) -> (2,8) into pond (2,9)
+  heightMap[2][6] = 4;
+  heightMap[2][7] = 3;
+  heightMap[2][8] = 2;
+  waterSet.add('2,6');
+  waterSet.add('2,7');
+  waterSet.add('2,8');
+
+  const getSurfaceY = (x, z) => {
+    const gx = xToCell(x);
+    const gz = zToCell(z);
+    return baseOffset + (heightMap[gx][gz] + 1) * b;
+  };
+
+  const buckets = {
+    bedrock: [],
+    stone: [],
+    diamond: [],
+    gold: [],
+    dirt: [],
+    sand: [],
+    grass: [],
+    cobble: [],
+    planks: [],
+    stoneBricks: [],
+    obsidian: [],
+  };
+
+  const sandBorderSet = new Set([
+    '1,14', '2,14', '3,14', '4,14',
+    '5,9', '5,10', '5,11', '5,12', '5,13',
+    '0,9', '0,10', '0,11', '0,12',
+    '1,8', '3,8', '4,8',
+  ]);
+  const stoneBrickGroundSet = new Set([
+    '18,4', '19,4', '18,5', '19,5', // Nether portal ritual steps
+  ]);
+  const obsidianGroundSet = new Set([
+    '17,3', '18,3', '19,3', '20,3', // Inlaid obsidian portal sill
+  ]);
+  const pathSet = new Set([
+    '11,12', '11,13', '10,12', '9,12', '8,12', '7,12', '6,11',
+    '12,12', '13,11', '14,10', '15,9', '16,8', '17,7', '18,6',
+    '7,8', '7,7', '6,6', '5,5',
+  ]);
+  const porchFloorSet = new Set();
+  for (let gx = 8; gx <= 14; gx++) {
+    for (let gz = 5; gz <= 11; gz++) {
+      porchFloorSet.add(`${gx},${gz}`);
+    }
+  }
+  const caveStoneCells = new Set([
+    '0,4', '1,4', '2,4', '3,4', '4,4',
+    '0,5', '1,5', '2,5', '3,5', '4,5', '5,5',
+    '1,6', '3,6', '4,6',
+  ]);
+
+  for (let gx = 0; gx < GRID_X; gx++) {
+    for (let gz = 0; gz < GRID_Z; gz++) {
+      const topY = heightMap[gx][gz];
+      const key = `${gx},${gz}`;
+      const inWater = waterSet.has(key);
+      const hL = gx > 0 ? heightMap[gx - 1][gz] : -1;
+      const hR = gx < GRID_X - 1 ? heightMap[gx + 1][gz] : -1;
+      const hB = gz > 0 ? heightMap[gx][gz - 1] : -1;
+      const hF = gz < GRID_Z - 1 ? heightMap[gx][gz + 1] : -1;
+      const minAdj = Math.min(hL, hR, hB, hF);
+
+      for (let gy = 0; gy <= topY; gy++) {
+        if (gy > 0 && gy < topY && gy <= minAdj) continue;
+
+        const wx = cellToX(gx);
+        const wz = cellToZ(gz);
+        const wy = baseOffset + (gy + 0.5) * b;
+
+        if (gy === 0) {
+          buckets.bedrock.push([wx, wy, wz]);
+        } else if (gy === topY) {
+          if (obsidianGroundSet.has(key)) {
+            buckets.obsidian.push([wx, wy, wz]);
+          } else if (stoneBrickGroundSet.has(key)) {
+            buckets.stoneBricks.push([wx, wy, wz]);
+          } else if (inWater) {
+            buckets.stone.push([wx, wy, wz]);
+          } else if (porchFloorSet.has(key)) {
+            buckets.planks.push([wx, wy, wz]);
+          } else if (sandBorderSet.has(key)) {
+            buckets.sand.push([wx, wy, wz]);
+          } else if (pathSet.has(key)) {
+            buckets.cobble.push([wx, wy, wz]);
+          } else if (caveStoneCells.has(key) && gy >= 4) {
+            buckets.stone.push([wx, wy, wz]);
+          } else {
+            buckets.grass.push([wx, wy, wz]);
+          }
+        } else if (
+          (gy === 1 &&
+            ((gz === GRID_Z - 1 && (gx === 6 || gx === 16)) ||
+              (gx === GRID_X - 1 && gz === 8))) ||
+          (gx === 4 && gz === 4 && gy === 5)
+        ) {
+          buckets.diamond.push([wx, wy, wz]);
+        } else if (
+          (gy === 1 &&
+            ((gz === GRID_Z - 1 && gx === 11) ||
+              (gx === GRID_X - 1 && gz === 12) ||
+              (gx === 0 && gz === 12))) ||
+          (gx === 3 && gz === 4 && gy === 5)
+        ) {
+          buckets.gold.push([wx, wy, wz]);
+        } else if (
+          (gy === topY - 1 || sandBorderSet.has(key)) &&
+          !caveStoneCells.has(key)
+        ) {
+          buckets.dirt.push([wx, wy, wz]);
+        } else {
+          buckets.stone.push([wx, wy, wz]);
+        }
+      }
+    }
+  }
+
+  // Cave ceiling/arch & dark back tunnel lining (over open (4,5) and (3,5) floor at gy=4)
+  [
+    [3, 7, 5],
+    [4, 7, 5],
+    [2, 7, 5],
+    [3, 7, 4],
+    [4, 7, 4],
+    [3, 7, 6],
+  ].forEach(([gx, gy, gz]) => {
+    buckets.stone.push([cellToX(gx), baseOffset + (gy + 0.5) * b, cellToZ(gz)]);
+  });
+  buckets.bedrock.push(
+    [cellToX(2), baseOffset + 5.5 * b, cellToZ(5)],
+    [cellToX(2), baseOffset + 6.5 * b, cellToZ(5)]
+  );
+  buckets.gold.push([cellToX(4), baseOffset + 5.5 * b, cellToZ(6)]);
+  buckets.cobble.push([cellToX(4), baseOffset + 6.5 * b, cellToZ(6)]);
+
+  // Obsidian Nether Portal Frame at gx=17..20, gz=3, gy=5..8
+  for (let py = 5; py <= 8; py++) {
+    buckets.obsidian.push([cellToX(17), baseOffset + (py + 0.5) * b, cellToZ(3)]);
+    buckets.obsidian.push([cellToX(20), baseOffset + (py + 0.5) * b, cellToZ(3)]);
+  }
+  buckets.obsidian.push(
+    [cellToX(18), baseOffset + 8.5 * b, cellToZ(3)],
+    [cellToX(19), baseOffset + 8.5 * b, cellToZ(3)]
+  );
+  buckets.stoneBricks.push(
+    [cellToX(16), baseOffset + 5.5 * b, cellToZ(3)],
+    [cellToX(21), baseOffset + 5.5 * b, cellToZ(3)]
+  );
+
+  // Exact unit cube — zero gaps / zero seams between adjacent blocks
+  const unitBoxGeo = new THREE.BoxGeometry(b, b, b);
+  const terrainMeshes = [];
+  const _mat4 = new THREE.Matrix4();
+
+  const buildBucketMesh = (coords, material) => {
+    if (coords.length === 0) return null;
+    const im = new THREE.InstancedMesh(unitBoxGeo, material, coords.length);
+    for (let i = 0; i < coords.length; i++) {
+      const [x, y, z] = coords[i];
+      _mat4.makeTranslation(x, y, z);
+      im.setMatrixAt(i, _mat4);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    im.castShadow = true;
+    im.receiveShadow = true;
+    diorama.add(im);
+    terrainMeshes.push(im);
+    return im;
+  };
+
+  buildBucketMesh(buckets.bedrock, mat.bedrock);
+  buildBucketMesh(buckets.stone, mat.stone);
+  buildBucketMesh(buckets.diamond, mat.diamond);
+  buildBucketMesh(buckets.gold, mat.gold);
+  buildBucketMesh(buckets.dirt, mat.dirt);
+  buildBucketMesh(buckets.sand, mat.sand);
+  buildBucketMesh(buckets.grass, mat.grass);
+  buildBucketMesh(buckets.cobble, mat.cobble);
+  buildBucketMesh(buckets.planks, mat.planks);
+  buildBucketMesh(buckets.stoneBricks, mat.stoneBricks);
+  buildBucketMesh(buckets.obsidian, mat.obsidian);
+
+  // Animated purple Nether Portal sheet + subtle ambient glow
+  const portalSheet = new THREE.Mesh(new THREE.PlaneGeometry(2 * b, 3 * b), mat.netherPortal);
+  portalSheet.position.set((cellToX(18) + cellToX(19)) * 0.5, baseOffset + 6.5 * b, cellToZ(3));
+  diorama.add(portalSheet);
+  const portalLight = new THREE.PointLight(0x9b4dff, 0.45, 2.4, 2);
+  portalLight.position.set(
+    (cellToX(18) + cellToX(19)) * 0.5,
+    baseOffset + 6.2 * b,
+    cellToZ(3.6)
+  );
+  diorama.add(portalLight);
+
+  // Seamless pond (gx=1..4, gz=9..13) + 3-tier waterfall flow
+  const pondWater = new THREE.Mesh(
+    new THREE.BoxGeometry(4 * b, b * 0.85, 5 * b),
+    mat.waterPond
+  );
+  pondWater.position.set(cellToX(2.5), baseOffset + 3.425 * b, cellToZ(11));
+  pondWater.receiveShadow = true;
+  diorama.add(pondWater);
+  terrainMeshes.push(pondWater);
+
+  const fallUpper = new THREE.Mesh(new THREE.BoxGeometry(b, b * 0.85, b), mat.waterBlock);
+  fallUpper.position.set(cellToX(2), baseOffset + 5.425 * b, cellToZ(6));
+  diorama.add(fallUpper);
+  terrainMeshes.push(fallUpper);
+
+  const fallMid = new THREE.Mesh(new THREE.BoxGeometry(b, b * 1.45, b), mat.waterBlock);
+  fallMid.position.set(cellToX(2), baseOffset + 4.725 * b, cellToZ(7));
+  diorama.add(fallMid);
+  terrainMeshes.push(fallMid);
+
+  const fallLow = new THREE.Mesh(new THREE.BoxGeometry(b, b * 1.35, b), mat.waterBlock);
+  fallLow.position.set(cellToX(2), baseOffset + 3.675 * b, cellToZ(8));
+  diorama.add(fallLow);
+  terrainMeshes.push(fallLow);
+
+  // --- 2. Harvestable Voxel Oak Forest (6 Multi-Block Trees) ---
+  const treeSpecs = [
+    { gx: 1, gz: 2, height: 4 },
+    { gx: 5, gz: 1, height: 3 },
+    { gx: 7, gz: 2, height: 3 },
+    { gx: 15, gz: 2, height: 3 },
+    { gx: 21, gz: 5, height: 4 },
+    { gx: 19, gz: 9, height: 4 },
+  ];
+
+  const trees = treeSpecs.map((spec) => {
+    const group = new THREE.Group();
+    const wx = cellToX(spec.gx);
+    const wz = cellToZ(spec.gz);
+    const baseGy = heightMap[spec.gx][spec.gz] + 1;
+    const baseY = baseOffset + baseGy * b;
+    group.position.set(wx, baseY, wz);
+    diorama.add(group);
+
+    const logs = [];
+    for (let ty = 0; ty < spec.height; ty++) {
+      const logMesh = new THREE.Mesh(unitBoxGeo, mat.oakLog);
+      logMesh.position.y = (ty + 0.5) * b;
+      logMesh.castShadow = true;
+      logMesh.receiveShadow = true;
+      group.add(logMesh);
+      terrainMeshes.push(logMesh);
+      logs.push(logMesh);
+    }
+
+    const leavesGroup = new THREE.Group();
+    const topL = spec.height;
+    const leafCoords = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (dx !== 0 || dz !== 0) {
+          leafCoords.push([dx, topL - 1, dz]);
+        }
+        if (Math.abs(dx) + Math.abs(dz) <= 2 && !(Math.abs(dx) === 1 && Math.abs(dz) === 1 && dx + dz === 2)) {
+          leafCoords.push([dx, topL, dz]);
+        }
+      }
+    }
+    [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dz]) => {
+      leafCoords.push([dx, topL + 1, dz]);
+    });
+
+    leafCoords.forEach(([lx, ly, lz]) => {
+      const lm = new THREE.Mesh(unitBoxGeo, mat.leaves);
+      lm.position.set(lx * b, (ly + 0.5) * b, lz * b);
+      lm.castShadow = true;
+      lm.receiveShadow = true;
+      leavesGroup.add(lm);
+    });
+    group.add(leavesGroup);
+
+    const sapling = new THREE.Group();
+    const spriteGeo = new THREE.PlaneGeometry(b * 0.85, b * 0.85);
+    const sapP1 = new THREE.Mesh(spriteGeo, mat.sapling);
+    sapP1.position.y = b * 0.425;
+    sapP1.rotation.y = Math.PI * 0.25;
+    const sapP2 = new THREE.Mesh(spriteGeo, mat.sapling);
+    sapP2.position.y = b * 0.425;
+    sapP2.rotation.y = -Math.PI * 0.25;
+    sapling.add(sapP1, sapP2);
+    sapling.visible = false;
+    group.add(sapling);
+
+    return {
+      gx: spec.gx,
+      gz: spec.gz,
+      x: wx,
+      y: baseY,
+      z: wz,
+      logs,
+      leavesGroup,
+      sapling,
+      chopCount: 0,
+      state: 'grown', // 'grown' | 'sapling'
+      regrowAt: 0,
+    };
+  });
+
+  // --- 3. Landmarks: Crafting Table, Gentle Porch & Cave Torches, Crossed Flowers ---
+  const craftMesh = new THREE.Mesh(unitBoxGeo, mat.craftingTable);
+  craftMesh.position.set(cellToX(7), baseOffset + 3.5 * b, cellToZ(5));
+  craftMesh.castShadow = true;
+  craftMesh.receiveShadow = true;
+  diorama.add(craftMesh);
+  terrainMeshes.push(craftMesh);
+
+  // Subtle porch torch at (12, 11) + cave entrance marker torch at (5, 4)
+  const torchGroup = new THREE.Group();
+  torchGroup.position.set(cellToX(12), baseOffset + 4 * b, cellToZ(11));
+  const torchMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(b * (2 / 16), b * (10 / 16), b * (2 / 16)),
+    mat.torch
+  );
+  torchMesh.position.y = b * (5 / 16);
+  torchMesh.castShadow = true;
+  const torchLight = new THREE.PointLight(0xffb454, 0.42, 2.2, 2);
+  torchLight.position.y = b * 0.85;
+  torchGroup.add(torchMesh, torchLight);
+  diorama.add(torchGroup);
+
+  const caveTorchMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(b * (2 / 16), b * (10 / 16), b * (2 / 16)),
+    mat.torch
+  );
+  caveTorchMesh.position.set(cellToX(5), baseOffset + (5 + 5 / 16) * b, cellToZ(4));
+  caveTorchMesh.castShadow = true;
+  diorama.add(caveTorchMesh);
+
+  const flowerSpecs = [
+    [6, 14, mat.poppy],
+    [1, 15, mat.dandelion],
+    [18, 11, mat.cornflower],
+    [15, 4, mat.poppy],
+    [10, 15, mat.cornflower],
+    [20, 13, mat.dandelion],
+  ];
+  const flowerPlaneGeo = new THREE.PlaneGeometry(b * 0.85, b * 0.85);
+  flowerSpecs.forEach(([fx, fz, fMat]) => {
+    const flGroup = new THREE.Group();
+    const gy = heightMap[fx][fz] + 1;
+    flGroup.position.set(cellToX(fx), baseOffset + gy * b, cellToZ(fz));
+    const p1 = new THREE.Mesh(flowerPlaneGeo, fMat);
+    p1.position.y = b * 0.425;
+    p1.rotation.y = Math.PI * 0.25;
+    const p2 = new THREE.Mesh(flowerPlaneGeo, fMat);
+    p2.position.y = b * 0.425;
+    p2.rotation.y = -Math.PI * 0.25;
+    flGroup.add(p1, p2);
+    diorama.add(flGroup);
+  });
+
+  // --- 4. Two-Story Timber & Stone Lodge (gx=8..14, gz=5..10, porch gz=11, zero roof gap) ---
+  const cabinBlueprint = [
+    // Starter 8 blocks pre-built: corner log bases + front cobble & doorway frame
+    [8, 4, 5, 'oakLog'], [14, 4, 5, 'oakLog'], [8, 4, 10, 'oakLog'], [14, 4, 10, 'oakLog'],
+    [10, 4, 10, 'cobble'], [12, 4, 10, 'cobble'], [9, 4, 10, 'cobble'], [13, 4, 10, 'cobble'],
+    // Remaining cobble foundation perimeter (gy=4) + porch corner posts
+    [9, 4, 5, 'cobble'], [10, 4, 5, 'cobble'], [11, 4, 5, 'cobble'], [12, 4, 5, 'cobble'], [13, 4, 5, 'cobble'],
+    [8, 4, 6, 'cobble'], [8, 4, 7, 'cobble'], [8, 4, 8, 'cobble'], [8, 4, 9, 'cobble'],
+    [14, 4, 6, 'cobble'], [14, 4, 7, 'cobble'], [14, 4, 8, 'cobble'], [14, 4, 9, 'cobble'],
+    [9, 4, 11, 'cobble'], [13, 4, 11, 'cobble'],
+    // Ground-floor walls + doorway (11,5,10 open) + porch pillars (gy=5)
+    [8, 5, 5, 'oakLog'], [14, 5, 5, 'oakLog'], [8, 5, 10, 'oakLog'], [14, 5, 10, 'oakLog'],
+    [9, 5, 10, 'windowLit'], [10, 5, 10, 'planks'], [12, 5, 10, 'planks'], [13, 5, 10, 'windowLit'],
+    [9, 5, 5, 'planks'], [10, 5, 5, 'windowLit'], [11, 5, 5, 'planks'], [12, 5, 5, 'windowLit'], [13, 5, 5, 'planks'],
+    [8, 5, 6, 'planks'], [8, 5, 7, 'windowLit'], [8, 5, 8, 'windowLit'], [8, 5, 9, 'planks'],
+    [14, 5, 6, 'cobble'], [14, 5, 7, 'windowLit'], [14, 5, 8, 'windowLit'], [14, 5, 9, 'planks'],
+    [9, 5, 11, 'oakLog'], [13, 5, 11, 'oakLog'],
+    // First-story top beams + covered porch awning (gy=6)
+    [8, 6, 5, 'oakLog'], [14, 6, 5, 'oakLog'], [8, 6, 10, 'oakLog'], [14, 6, 10, 'oakLog'],
+    [9, 6, 10, 'planks'], [10, 6, 10, 'planks'], [11, 6, 10, 'oakLog'], [12, 6, 10, 'planks'], [13, 6, 10, 'planks'],
+    [9, 6, 5, 'planks'], [10, 6, 5, 'planks'], [11, 6, 5, 'planks'], [12, 6, 5, 'planks'], [13, 6, 5, 'planks'],
+    [8, 6, 6, 'planks'], [8, 6, 7, 'planks'], [8, 6, 8, 'planks'], [8, 6, 9, 'planks'],
+    [14, 6, 6, 'cobble'], [14, 6, 7, 'planks'], [14, 6, 8, 'planks'], [14, 6, 9, 'planks'],
+    [9, 6, 11, 'roofDark'], [10, 6, 11, 'roofDark'], [11, 6, 11, 'roofDark'], [12, 6, 11, 'roofDark'], [13, 6, 11, 'roofDark'],
+    // Second-story loft walls (gy=7)
+    [8, 7, 5, 'oakLog'], [14, 7, 5, 'oakLog'], [8, 7, 10, 'oakLog'], [14, 7, 10, 'oakLog'],
+    [9, 7, 10, 'planks'], [10, 7, 10, 'windowLit'], [11, 7, 10, 'planks'], [12, 7, 10, 'windowLit'], [13, 7, 10, 'planks'],
+    [9, 7, 5, 'planks'], [10, 7, 5, 'planks'], [11, 7, 5, 'windowLit'], [12, 7, 5, 'planks'], [13, 7, 5, 'planks'],
+    [8, 7, 6, 'planks'], [8, 7, 7, 'windowLit'], [8, 7, 8, 'windowLit'], [8, 7, 9, 'planks'],
+    [14, 7, 6, 'cobble'], [14, 7, 7, 'planks'], [14, 7, 8, 'windowLit'], [14, 7, 9, 'planks'],
+    // Second-story wall top plate + flush overhanging eaves at gy=8 (zero gap!)
+    [8, 8, 5, 'oakLog'], [14, 8, 5, 'oakLog'], [8, 8, 10, 'oakLog'], [14, 8, 10, 'oakLog'],
+    [9, 8, 10, 'planks'], [10, 8, 10, 'planks'], [11, 8, 10, 'oakLog'], [12, 8, 10, 'planks'], [13, 8, 10, 'planks'],
+    [9, 8, 5, 'planks'], [10, 8, 5, 'planks'], [11, 8, 5, 'planks'], [12, 8, 5, 'planks'], [13, 8, 5, 'planks'],
+    [8, 8, 6, 'planks'], [8, 8, 7, 'planks'], [8, 8, 8, 'planks'], [8, 8, 9, 'planks'],
+    [14, 8, 6, 'cobble'], [14, 8, 7, 'planks'], [14, 8, 8, 'planks'], [14, 8, 9, 'planks'],
+    [7, 8, 5, 'roofDark'], [7, 8, 6, 'roofDark'], [7, 8, 7, 'roofDark'], [7, 8, 8, 'roofDark'], [7, 8, 9, 'roofDark'], [7, 8, 10, 'roofDark'],
+    [15, 8, 5, 'roofDark'], [15, 8, 6, 'roofDark'], [15, 8, 7, 'roofDark'], [15, 8, 8, 'roofDark'], [15, 8, 9, 'roofDark'], [15, 8, 10, 'roofDark'],
+    // Lower A-frame roof slope + gables + inner ceiling backing (gy=9)
+    [8, 9, 5, 'roofDark'], [8, 9, 6, 'roofDark'], [8, 9, 7, 'roofDark'], [8, 9, 8, 'roofDark'], [8, 9, 9, 'roofDark'], [8, 9, 10, 'roofDark'],
+    [14, 9, 5, 'roofDark'], [14, 9, 6, 'cobble'], [14, 9, 7, 'roofDark'], [14, 9, 8, 'roofDark'], [14, 9, 9, 'roofDark'], [14, 9, 10, 'roofDark'],
+    [9, 9, 10, 'planks'], [10, 9, 10, 'planks'], [11, 9, 10, 'windowLit'], [12, 9, 10, 'planks'], [13, 9, 10, 'planks'],
+    [9, 9, 5, 'planks'], [10, 9, 5, 'planks'], [11, 9, 5, 'planks'], [12, 9, 5, 'planks'], [13, 9, 5, 'planks'],
+    [9, 9, 6, 'roofDark'], [9, 9, 7, 'roofDark'], [9, 9, 8, 'roofDark'], [9, 9, 9, 'roofDark'],
+    [13, 9, 6, 'roofDark'], [13, 9, 7, 'roofDark'], [13, 9, 8, 'roofDark'], [13, 9, 9, 'roofDark'],
+    // Mid A-frame roof slope + gables + inner backing (gy=10)
+    [9, 10, 5, 'roofDark'], [9, 10, 6, 'roofDark'], [9, 10, 7, 'roofDark'], [9, 10, 8, 'roofDark'], [9, 10, 9, 'roofDark'], [9, 10, 10, 'roofDark'],
+    [13, 10, 5, 'roofDark'], [13, 10, 6, 'roofDark'], [13, 10, 7, 'roofDark'], [13, 10, 8, 'roofDark'], [13, 10, 9, 'roofDark'], [13, 10, 10, 'roofDark'],
+    [10, 10, 10, 'planks'], [11, 10, 10, 'planks'], [12, 10, 10, 'planks'],
+    [10, 10, 5, 'planks'], [11, 10, 5, 'planks'], [12, 10, 5, 'planks'],
+    [10, 10, 6, 'roofDark'], [10, 10, 7, 'roofDark'], [10, 10, 8, 'roofDark'], [10, 10, 9, 'roofDark'],
+    [12, 10, 6, 'roofDark'], [12, 10, 7, 'roofDark'], [12, 10, 8, 'roofDark'], [12, 10, 9, 'roofDark'],
+    // Upper A-frame roof slope + gable peak + ridge backing (gy=11)
+    [10, 11, 5, 'roofDark'], [10, 11, 6, 'roofDark'], [10, 11, 7, 'roofDark'], [10, 11, 8, 'roofDark'], [10, 11, 9, 'roofDark'], [10, 11, 10, 'roofDark'],
+    [12, 11, 5, 'roofDark'], [12, 11, 6, 'roofDark'], [12, 11, 7, 'roofDark'], [12, 11, 8, 'roofDark'], [12, 11, 9, 'roofDark'], [12, 11, 10, 'roofDark'],
+    [11, 11, 10, 'planks'], [11, 11, 5, 'planks'],
+    [11, 11, 6, 'roofDark'], [11, 11, 7, 'roofDark'], [11, 11, 8, 'roofDark'], [11, 11, 9, 'roofDark'],
+    // Central oak log ridge beam (gy=12) + tall stone chimney rising from (14,9,6)
+    [11, 12, 5, 'oakLog'], [11, 12, 6, 'oakLog'], [11, 12, 7, 'oakLog'], [11, 12, 8, 'oakLog'], [11, 12, 9, 'oakLog'], [11, 12, 10, 'oakLog'],
+    [14, 10, 6, 'cobble'], [14, 11, 6, 'cobble'], [14, 12, 6, 'cobble'], [14, 13, 6, 'cobble'],
+  ];
+
+  const cabinMeshes = [];
+  const cabinBlocks = cabinBlueprint.map(([gx, gy, gz, kind], idx) => {
+    const blockMat = mat[kind] || mat.planks;
+    const mesh = new THREE.Mesh(unitBoxGeo, blockMat);
+    const bx = cellToX(gx);
+    const by = baseOffset + (gy + 0.5) * b;
+    const bz = cellToZ(gz);
+    mesh.position.set(bx, by, bz);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const startBuilt = idx < 8;
+    mesh.visible = startBuilt;
+    mesh.scale.setScalar(startBuilt ? 1 : 0.001);
+    mesh.userData = { cabinIdx: idx };
+    diorama.add(mesh);
+    cabinMeshes.push(mesh);
+
+    const pColor =
+      kind === 'oakLog'
+        ? 0x5e3f27
+        : kind === 'cobble'
+        ? 0x87909c
+        : kind === 'roofDark'
+        ? 0x4a3322
+        : kind === 'windowLit'
+        ? 0xffbe5c
+        : 0xc49660;
+    const resType =
+      kind === 'cobble' ? 'cobble' : kind === 'windowLit' ? 'glow' : 'wood';
+
+    return {
+      mesh,
+      gx,
+      gz,
+      x: bx,
+      y: by,
+      z: bz,
+      kind,
+      resType,
+      particleColor: pColor,
+      built: startBuilt,
+      idx,
+    };
+  });
+  const chimneyTopBlock = cabinBlocks[cabinBlocks.length - 1];
+
+  const staticBlockedCells = new Set([
+    '7,5',  // crafting table
+    '12,11', // porch torch
+    '5,4',  // cave mouth torch
+    '9,11', '13,11', // porch corner posts
+    '17,3', '20,3', '16,3', '21,3', // Nether portal obsidian pillars & trim
+  ]);
+  for (let gx = 8; gx <= 14; gx++) {
+    for (let gz = 5; gz <= 10; gz++) {
+      staticBlockedCells.add(`${gx},${gz}`);
+    }
+  }
+
+  const isCellBlocked = (gx, gz) => {
+    if (gx < 0 || gx >= GRID_X || gz < 0 || gz >= GRID_Z) return true;
+    const key = `${gx},${gz}`;
+    if (waterSet.has(key) || staticBlockedCells.has(key)) return true;
+    for (let i = 0; i < trees.length; i++) {
+      const tr = trees[i];
+      if (tr.state === 'grown' && tr.gx === gx && tr.gz === gz) return true;
+    }
+    return false;
+  };
+
+  // --- 5. Pooled Voxel Break / Blast / Portal / Smoke Particles ---
+  const PARTICLE_COUNT = 72;
+  const particleGeo = new THREE.BoxGeometry(b * 0.24, b * 0.24, b * 0.24);
+  const particleMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const particleMesh = new THREE.InstancedMesh(particleGeo, particleMat, PARTICLE_COUNT);
+  particleMesh.frustumCulled = false;
+  diorama.add(particleMesh);
+
+  const particles = Array.from({ length: PARTICLE_COUNT }, () => ({
+    active: false,
+    x: 0,
+    y: -10,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    grav: 9.5,
+    rx: 0,
+    ry: 0,
+    vrx: 0,
+    vry: 0,
+    scale: 1,
+    life: 0,
+    maxLife: 0.6,
+  }));
+  const _pMat4 = new THREE.Matrix4();
+  const _pQuat = new THREE.Quaternion();
+  const _pEuler = new THREE.Euler();
+  const _pVec = new THREE.Vector3();
+  const _pScale = new THREE.Vector3();
+  const _pColor = new THREE.Color();
+  let nextParticleCursor = 0;
+
+  _pScale.set(0, 0, 0);
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    _pMat4.compose(_pVec.set(0, -10, 0), _pQuat, _pScale);
+    particleMesh.setMatrixAt(i, _pMat4);
+    particleMesh.setColorAt(i, _pColor.setHex(0xffffff));
+  }
+  particleMesh.instanceMatrix.needsUpdate = true;
+  if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+
+  const spawnParticles = (
+    x,
+    y,
+    z,
+    colorHex,
+    count = 7,
+    speed = 1.35,
+    maxLife = 0.65,
+    grav = 9.5
+  ) => {
+    for (let k = 0; k < count; k++) {
+      const idx = nextParticleCursor;
+      nextParticleCursor = (nextParticleCursor + 1) % PARTICLE_COUNT;
+      const p = particles[idx];
+      p.active = true;
+      p.x = x + (Math.random() - 0.5) * b * 0.55;
+      p.y = y + (Math.random() - 0.5) * b * 0.35;
+      p.z = z + (Math.random() - 0.5) * b * 0.55;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (0.35 + Math.random() * 0.85) * speed;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = grav < 0 ? 0.28 + Math.random() * 0.25 : (0.55 + Math.random() * 1.15) * speed;
+      p.vz = Math.sin(ang) * spd;
+      p.grav = grav;
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * (grav < 0 ? 2.5 : 14);
+      p.vry = (Math.random() - 0.5) * (grav < 0 ? 2.5 : 14);
+      p.scale = grav < 0 ? 0.95 + Math.random() * 0.65 : 0.75 + Math.random() * 0.7;
+      p.life = 0;
+      p.maxLife = maxLife * (0.75 + Math.random() * 0.45);
+      _pColor.setHex(colorHex);
+      particleMesh.setColorAt(idx, _pColor);
+    }
+    if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+  };
+
+  // --- 6. User's Custom Character Rig (1.85 blocks tall) ---
+  const playerRig = new THREE.Group();
+  root.add(playerRig);
+
+  const px = (1.85 * b) / 32;
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(8 * px, 12 * px, 4 * px), charMat.torso);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(8 * px, 8 * px, 8 * px), charMat.head);
+  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), charMat.rightArmMat);
+  const rightArm = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), charMat.leftArmMat);
+  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), charMat.rightLegMat);
+  const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(4 * px, 12 * px, 4 * px), charMat.leftLegMat);
+
+  const playerParts = [torso, head, leftArm, rightArm, leftLeg, rightLeg];
+  playerParts.forEach((m) => {
     m.castShadow = true;
-    root.add(m);
+    m.receiveShadow = true;
+    playerRig.add(m);
   });
 
   head.userData = { part: 'head' };
@@ -41,11 +1086,74 @@ function buildNeuroCraftPlayer() {
   leftLeg.userData = { part: 'leftLeg' };
   rightLeg.userData = { part: 'rightLeg' };
 
-  root.rotation.y = -0.65;
+  const hitProxy = new THREE.Mesh(
+    new THREE.BoxGeometry(20 * px, 34 * px, 16 * px),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  hitProxy.position.set(0, 17 * px, 0);
+  hitProxy.userData = { part: 'torso', isProxy: true };
+  playerRig.add(hitProxy);
+  const playerProxy = [hitProxy];
 
-  // 9 Verlet physics joint nodes:
-  // 0:L-Hip, 1:R-Hip, 2:L-Shoulder, 3:R-Shoulder, 4:HeadTop,
-  // 5:L-Hand, 6:R-Hand, 7:L-Foot, 8:R-Foot
+  // 3D pixel-extruded Diamond Axe & Pickaxe from Trailers Vision
+  const axeGroup = buildPixelItem('diamond_axe.png', px, 2, 13);
+  axeGroup.position.set(0, -5.2 * px, 1.8 * px);
+  axeGroup.rotation.x = 0.55;
+  rightArm.add(axeGroup);
+
+  const pickaxeGroup = buildPixelItem('diamond_pickaxe.png', px, 2, 13);
+  pickaxeGroup.position.set(0, -5.2 * px, 1.8 * px);
+  pickaxeGroup.rotation.x = 0.55;
+  pickaxeGroup.visible = false;
+  rightArm.add(pickaxeGroup);
+
+  // Held mini building block attached to rightArm hand
+  const heldBlock = new THREE.Mesh(
+    new THREE.BoxGeometry(b * 0.4, b * 0.4, b * 0.4),
+    mat.planks
+  );
+  heldBlock.position.set(0, -5.5 * px, 3.2 * px);
+  heldBlock.visible = false;
+  heldBlock.userData = { part: 'rightArm' };
+  rightArm.add(heldBlock);
+
+  // --- 7. Official Textured Primed TNT Pool ---
+  const TNT_POOL_SIZE = 3;
+  const tntPool = Array.from({ length: TNT_POOL_SIZE }, () => {
+    const mesh = new THREE.Mesh(unitBoxGeo, mat.tnt);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.visible = false;
+    diorama.add(mesh);
+
+    const flash = new THREE.Mesh(
+      new THREE.SphereGeometry(b * 1.5, 12, 10),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe4b5,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      })
+    );
+    flash.visible = false;
+    diorama.add(flash);
+
+    return {
+      mesh,
+      flash,
+      active: false,
+      detonated: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vy: 0,
+      floorY: 0,
+      startTime: 0,
+      flashUntil: 0,
+    };
+  });
+
+  // --- 8. Unscaled 9-Node Verlet Articulated Ragdoll ---
   const restCoords = [
     [-2 * px, 12 * px, 0],
     [2 * px, 12 * px, 0],
@@ -64,62 +1172,365 @@ function buildNeuroCraftPlayer() {
     radius: idx === 4 ? 4 * px : 2 * px,
   }));
 
-  // Bone / truss distance constraints [indexA, indexB, restLength]
-  const makeLink = (a, b) => ({
+  const makeLink = (a, bIdx) => ({
     a,
-    b,
-    len: nodes[a].pos.distanceTo(nodes[b].pos),
+    b: bIdx,
+    len: nodes[a].pos.distanceTo(nodes[bIdx].pos),
   });
   const constraints = [
-    // Rigid torso quad truss
-    makeLink(0, 1),
-    makeLink(2, 3),
-    makeLink(0, 2),
-    makeLink(1, 3),
-    makeLink(0, 3),
-    makeLink(1, 2),
-    // Neck / Head pyramid
-    makeLink(2, 4),
-    makeLink(3, 4),
-    // Ball-and-socket arms & legs
-    makeLink(2, 5),
-    makeLink(3, 6),
-    makeLink(0, 7),
-    makeLink(1, 8),
+    makeLink(0, 1), makeLink(2, 3), makeLink(0, 2), makeLink(1, 3),
+    makeLink(0, 3), makeLink(1, 2), makeLink(2, 4), makeLink(3, 4),
+    makeLink(2, 5), makeLink(3, 6), makeLink(0, 7), makeLink(1, 8),
   ];
   const minHeadHipDist = 17 * px;
 
-  // Reusable scratch vectors & matrices (zero per-frame allocations)
   const _diff = new THREE.Vector3();
   const _mid = new THREE.Vector3();
   const _xAxis = new THREE.Vector3();
   const _yAxis = new THREE.Vector3();
   const _zAxis = new THREE.Vector3();
+  const _hxAxis = new THREE.Vector3();
+  const _hyAxis = new THREE.Vector3();
+  const _hzAxis = new THREE.Vector3();
   const _basis = new THREE.Matrix4();
   const _up = new THREE.Vector3(0, 1, 0);
   const _limbDir = new THREE.Vector3();
+  const _headEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const _headLookQuat = new THREE.Quaternion();
   const _targetNodes = restCoords.map(() => new THREE.Vector3());
   const _returnStart = restCoords.map(() => new THREE.Vector3());
 
-  const computeWalkNodes = (swing, walkY, out) => {
+  const computeAgentNodes = (
+    legSwing,
+    rightArmSwing,
+    leftArmSwing,
+    walkY,
+    crouch,
+    swingAnim,
+    out
+  ) => {
     const legLen = 12 * px;
     const armLen = 12 * px;
-    out[0].set(-2 * px, 12 * px + walkY, 0);
-    out[1].set(2 * px, 12 * px + walkY, 0);
-    out[2].set(-4 * px, 24 * px + walkY, 0);
-    out[3].set(4 * px, 24 * px + walkY, 0);
-    out[4].set(0, 32 * px + walkY, 0);
-    // Arms swing opposite legs
-    const aSwing = -swing * 0.85;
-    out[5].set(-6 * px, 24 * px + walkY - Math.cos(aSwing) * armLen, Math.sin(aSwing) * armLen);
-    out[6].set(6 * px, 24 * px + walkY - Math.cos(-aSwing) * armLen, Math.sin(-aSwing) * armLen);
-    // Legs swing
-    out[7].set(-2 * px, 12 * px + walkY - Math.cos(swing) * legLen, Math.sin(swing) * legLen);
-    out[8].set(2 * px, 12 * px + walkY - Math.cos(-swing) * legLen, Math.sin(-swing) * legLen);
+    const hipY = 12 * px + walkY - 2.0 * px * crouch;
+    const shZ = 2.2 * px * crouch;
+    const shY = 24 * px + walkY - 2.4 * px * crouch;
+    const headZ = 2.4 * px * crouch;
+    const headY = 32 * px + walkY - 2.6 * px * crouch;
+    const swingArc = swingAnim > 0 ? Math.sin(Math.pow(1 - swingAnim, 0.72) * Math.PI) : 0;
+    const rArmTotal = rightArmSwing + swingArc * 1.55;
+
+    out[0].set(-2 * px, hipY, 0);
+    out[1].set(2 * px, hipY, 0);
+    out[2].set(-4 * px, shY, shZ);
+    out[3].set(4 * px, shY, shZ);
+    out[4].set(0, headY, headZ);
+    out[5].set(
+      -6 * px,
+      shY - Math.cos(leftArmSwing) * armLen,
+      shZ + Math.sin(leftArmSwing) * armLen
+    );
+    out[6].set(
+      6 * px - 2.2 * px * swingArc,
+      shY - Math.cos(rArmTotal) * armLen,
+      shZ + Math.sin(rArmTotal) * armLen
+    );
+    // Keep boots level with terrain height while hips dip during crouch
+    const footBaseY = 12 * px + walkY;
+    out[7].set(-2 * px, footBaseY - Math.cos(legSwing) * legLen, Math.sin(legSwing) * legLen);
+    out[8].set(2 * px, footBaseY - Math.cos(-legSwing) * legLen, Math.sin(-legSwing) * legLen);
+  };
+
+  // --- 9. Multi-Resource Autonomous Survival AI (Human-Like Locomotion, Aim & Pacing) ---
+  const DIRS_8 = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+
+  const canStep = (fromGx, fromGz, toGx, toGz) => {
+    if (isCellBlocked(toGx, toGz)) return false;
+    return Math.abs(heightMap[toGx][toGz] - heightMap[fromGx][fromGz]) <= 1;
+  };
+
+  const canStepDiag = (fromGx, fromGz, toGx, toGz) => {
+    if (!canStep(fromGx, fromGz, toGx, toGz)) return false;
+    if (fromGx !== toGx && fromGz !== toGz) {
+      const hMax = Math.max(heightMap[fromGx][fromGz], heightMap[toGx][toGz]);
+      if (isCellBlocked(toGx, fromGz) || isCellBlocked(fromGx, toGz)) return false;
+      if (heightMap[toGx][fromGz] > hMax || heightMap[fromGx][toGz] > hMax) return false;
+    }
+    return true;
+  };
+
+  const hasFlatLineOfSight = (ax, az, bx, bz, targetH) => {
+    const dist = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(2, Math.ceil(dist / (0.28 * b)));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const sx = ax + (bx - ax) * t;
+      const sz = az + (bz - az) * t;
+      const gx = xToCell(sx);
+      const gz = zToCell(sz);
+      if (isCellBlocked(gx, gz) || heightMap[gx][gz] !== targetH) return false;
+    }
+    return true;
+  };
+
+  const smoothPath = (rawCells, startX, startZ, jitterFinal = true) => {
+    if (!rawCells) return null;
+    if (rawCells.length === 0) return [];
+    const pts = rawCells.map((c) => ({
+      gx: c.gx,
+      gz: c.gz,
+      x: cellToX(c.gx),
+      z: cellToZ(c.gz),
+      h: heightMap[c.gx][c.gz],
+    }));
+    if (jitterFinal) {
+      const last = pts[pts.length - 1];
+      const jx = last.x + (Math.random() - 0.5) * 0.28 * b;
+      const jz = last.z + (Math.random() - 0.5) * 0.28 * b;
+      const jgx = xToCell(jx);
+      const jgz = zToCell(jz);
+      if (!isCellBlocked(jgx, jgz) && heightMap[jgx][jgz] === last.h) {
+        last.x = jx;
+        last.z = jz;
+        last.gx = jgx;
+        last.gz = jgz;
+      }
+    }
+    const out = [];
+    let curX = startX;
+    let curZ = startZ;
+    let curH = heightMap[xToCell(startX)][zToCell(startZ)];
+    let i = 0;
+    while (i < pts.length) {
+      if (pts[i].h !== curH) {
+        out.push(pts[i]);
+        curX = pts[i].x;
+        curZ = pts[i].z;
+        curH = pts[i].h;
+        i += 1;
+        continue;
+      }
+      let bestJ = i;
+      for (let j = i + 1; j < pts.length; j++) {
+        if (pts[j].h !== curH) break;
+        if (hasFlatLineOfSight(curX, curZ, pts[j].x, pts[j].z, curH)) {
+          bestJ = j;
+        }
+      }
+      out.push(pts[bestJ]);
+      curX = pts[bestJ].x;
+      curZ = pts[bestJ].z;
+      curH = pts[bestJ].h;
+      i = bestJ + 1;
+    }
+    return out;
+  };
+
+  const nearestWalkableCell = (startGx, startGz) => {
+    if (!isCellBlocked(startGx, startGz)) return { gx: startGx, gz: startGz };
+    const visited = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(false));
+    const q = [{ gx: startGx, gz: startGz }];
+    visited[startGx][startGz] = true;
+    let headIdx = 0;
+    while (headIdx < q.length) {
+      const cur = q[headIdx++];
+      for (let d = 0; d < 8; d++) {
+        const nx = cur.gx + DIRS_8[d][0];
+        const nz = cur.gz + DIRS_8[d][1];
+        if (nx < 0 || nx >= GRID_X || nz < 0 || nz >= GRID_Z || visited[nx][nz]) continue;
+        if (!isCellBlocked(nx, nz)) return { gx: nx, gz: nz };
+        visited[nx][nz] = true;
+        q.push({ gx: nx, gz: nz });
+      }
+    }
+    return { gx: 11, gz: 12 };
+  };
+
+  const findPath = (startGx, startGz, goalFn) => {
+    const start = nearestWalkableCell(startGx, startGz);
+    if (goalFn(start.gx, start.gz)) return [];
+    const visited = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(false));
+    const parentX = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(-1));
+    const parentZ = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(-1));
+    const q = [start];
+    visited[start.gx][start.gz] = true;
+    let headIdx = 0;
+    let found = null;
+
+    while (headIdx < q.length) {
+      const cur = q[headIdx++];
+      for (let d = 0; d < 8; d++) {
+        const nx = cur.gx + DIRS_8[d][0];
+        const nz = cur.gz + DIRS_8[d][1];
+        if (nx < 0 || nx >= GRID_X || nz < 0 || nz >= GRID_Z || visited[nx][nz]) continue;
+        if (!canStepDiag(cur.gx, cur.gz, nx, nz)) continue;
+        visited[nx][nz] = true;
+        parentX[nx][nz] = cur.gx;
+        parentZ[nx][nz] = cur.gz;
+        if (goalFn(nx, nz)) {
+          found = { gx: nx, gz: nz };
+          break;
+        }
+        q.push({ gx: nx, gz: nz });
+      }
+      if (found) break;
+    }
+
+    if (!found) return null;
+    const rev = [];
+    let cx = found.gx;
+    let cz = found.gz;
+    while (!(cx === start.gx && cz === start.gz)) {
+      rev.push({ gx: cx, gz: cz });
+      const px0 = parentX[cx][cz];
+      const pz0 = parentZ[cx][cz];
+      cx = px0;
+      cz = pz0;
+    }
+    rev.reverse();
+    return rev;
+  };
+
+  const findPathToCell = (sgx, sgz, tgx, tgz, curX, curZ, jitterFinal = true) => {
+    const raw = findPath(sgx, sgz, (gx, gz) => gx === tgx && gz === tgz);
+    return smoothPath(raw, curX, curZ, jitterFinal);
+  };
+
+  const findPathToAdjacent = (sgx, sgz, tgx, tgz, curX, curZ) => {
+    let raw = findPath(
+      sgx,
+      sgz,
+      (gx, gz) => Math.abs(gx - tgx) + Math.abs(gz - tgz) === 1
+    );
+    if (raw === null) {
+      raw = findPath(sgx, sgz, (gx, gz) => Math.hypot(gx - tgx, gz - tgz) <= 2.6);
+    }
+    return smoothPath(raw, curX, curZ, true);
+  };
+
+  const findFleePath = (sgx, sgz, dangerX, dangerZ, curX, curZ) => {
+    const start = nearestWalkableCell(sgx, sgz);
+    const visited = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(false));
+    const parentX = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(-1));
+    const parentZ = Array.from({ length: GRID_X }, () => Array(GRID_Z).fill(-1));
+    const q = [start];
+    visited[start.gx][start.gz] = true;
+    let headIdx = 0;
+    let best = start;
+    let bestDist = Math.hypot(cellToX(start.gx) - dangerX, cellToZ(start.gz) - dangerZ);
+
+    while (headIdx < q.length) {
+      const cur = q[headIdx++];
+      for (let d = 0; d < 8; d++) {
+        const nx = cur.gx + DIRS_8[d][0];
+        const nz = cur.gz + DIRS_8[d][1];
+        if (nx < 0 || nx >= GRID_X || nz < 0 || nz >= GRID_Z || visited[nx][nz]) continue;
+        if (!canStepDiag(cur.gx, cur.gz, nx, nz)) continue;
+        visited[nx][nz] = true;
+        parentX[nx][nz] = cur.gx;
+        parentZ[nx][nz] = cur.gz;
+        const dist = Math.hypot(cellToX(nx) - dangerX, cellToZ(nz) - dangerZ);
+        if (dist > bestDist) {
+          bestDist = dist;
+          best = { gx: nx, gz: nz };
+        }
+        q.push({ gx: nx, gz: nz });
+      }
+    }
+
+    const rev = [];
+    let cx = best.gx;
+    let cz = best.gz;
+    while (!(cx === start.gx && cz === start.gz)) {
+      rev.push({ gx: cx, gz: cz });
+      const px0 = parentX[cx][cz];
+      const pz0 = parentZ[cx][cz];
+      cx = px0;
+      cz = pz0;
+    }
+    rev.reverse();
+    return smoothPath(rev, curX, curZ, true);
+  };
+
+  const patrolSpots = [
+    [11, 12],
+    [6, 11],
+    [5, 6],
+    [7, 6],
+    [18, 6],
+    [17, 10],
+    [14, 12],
+  ];
+
+  const lookLandmarks = [
+    [cellToX(11), baseOffset + 7.5 * b, cellToZ(8)],   // Lodge facade
+    [cellToX(2), baseOffset + 5.0 * b, cellToZ(7)],    // Waterfall
+    [cellToX(18.5), baseOffset + 6.5 * b, cellToZ(3)], // Nether portal
+    [cellToX(4), baseOffset + 5.5 * b, cellToZ(5)],    // Cave mouth
+    [cellToX(7), baseOffset + 4.5 * b, cellToZ(5)],    // Crafting table
+  ];
+
+  const ai = {
+    mode: 'to_tree',
+    x: cellToX(11),
+    y: getSurfaceY(cellToX(11), cellToZ(12)),
+    z: cellToZ(12),
+    vx: 0,
+    vz: 0,
+    vy: 0,
+    yaw: 0.35,
+    headYaw: 0,
+    headPitch: 0,
+    crouch: 0,
+    crouchTarget: 0,
+    swingAnim: 0,
+    actionCd: 0.25,
+    placeDur: 0.18,
+    pauseTimer: 0,
+    burstCount: 0,
+    sprintJumpCd: 1.0,
+    glanceTimer: 0.8,
+    glanceYaw: 0,
+    glancePitch: 0,
+    lookLandmarkIdx: 0,
+    strafeDir: 1,
+    strafeTimer: 0,
+    needsCraft: false,
+    netherDur: 2.3,
+    treeIdx: 5,
+    buildIdx: 8,
+    woodStock: 0,
+    cobbleStock: 0,
+    glowStock: 0,
+    cabinCompleted: false,
+    patrolIdx: 0,
+    griefTargetIdx: -1,
+    path: null,
+    pathIdx: 0,
+    stepStuckTimer: 0,
+    smokeTimer: 0,
+    timer: 0,
+    lastTime: 0,
+    walkCycle: 0,
+    chopPulse: 0,
+  };
+
+  const rag = {
+    active: false,
+    phase: 'idle',
+    startTime: 0,
+    lastTime: 0,
   };
 
   const syncMeshesFromNodes = () => {
-    // 1. Torso orientation from hips (0,1) and shoulders (2,3)
     const hipMidX = (nodes[0].pos.x + nodes[1].pos.x) * 0.5;
     const hipMidY = (nodes[0].pos.y + nodes[1].pos.y) * 0.5;
     const hipMidZ = (nodes[0].pos.z + nodes[1].pos.z) * 0.5;
@@ -135,22 +1546,27 @@ function buildNeuroCraftPlayer() {
     _basis.makeBasis(_xAxis, _yAxis, _zAxis);
     torso.quaternion.setFromRotationMatrix(_basis);
 
-    // 2. Head between shoulder midpoint and head top (4)
     head.position.set(
       (shMidX + nodes[4].pos.x) * 0.5,
       (shMidY + nodes[4].pos.y) * 0.5,
       (shMidZ + nodes[4].pos.z) * 0.5
     );
-    _limbDir.set(nodes[4].pos.x - shMidX, nodes[4].pos.y - shMidY, nodes[4].pos.z - shMidZ).normalize();
-    head.quaternion.setFromUnitVectors(_up, _limbDir);
+    _hyAxis.set(nodes[4].pos.x - shMidX, nodes[4].pos.y - shMidY, nodes[4].pos.z - shMidZ).normalize();
+    _hzAxis.crossVectors(_xAxis, _hyAxis).normalize();
+    _hxAxis.crossVectors(_hyAxis, _hzAxis).normalize();
+    _basis.makeBasis(_hxAxis, _hyAxis, _hzAxis);
+    head.quaternion.setFromRotationMatrix(_basis);
+    if (!rag.active) {
+      _headLookQuat.setFromEuler(_headEuler.set(ai.headPitch, ai.headYaw, 0, 'YXZ'));
+      head.quaternion.multiply(_headLookQuat);
+    }
 
-    // 3. Limbs positioned & aligned between joint pairs
     const placeLimb = (mesh, aIdx, bIdx, xShift = 0) => {
       const a = nodes[aIdx].pos;
-      const b = nodes[bIdx].pos;
-      mesh.position.addVectors(a, b).multiplyScalar(0.5);
+      const bPt = nodes[bIdx].pos;
+      mesh.position.addVectors(a, bPt).multiplyScalar(0.5);
       if (xShift !== 0) mesh.position.addScaledVector(_xAxis, xShift);
-      _limbDir.subVectors(a, b).normalize();
+      _limbDir.subVectors(a, bPt).normalize();
       mesh.quaternion.setFromUnitVectors(_up, _limbDir);
     };
     placeLimb(leftArm, 2, 5, -2 * px);
@@ -159,63 +1575,1189 @@ function buildNeuroCraftPlayer() {
     placeLimb(rightLeg, 1, 8, 0);
   };
 
-  const rag = {
-    active: false,
-    phase: 'idle',
-    startTime: 0,
-    lastTime: 0,
+  root.rotation.y = -0.40;
+
+  const kickRagdollFromImpulses = (now, kickFn) => {
+    rag.active = true;
+    rag.phase = 'physics';
+    rag.startTime = now;
+    rag.lastTime = now;
+    ai.vx = 0;
+    ai.vz = 0;
+    ai.crouch = 0;
+    ai.crouchTarget = 0;
+    ai.swingAnim = 0;
+    kickFn();
+  };
+
+  const randJit = (amp = 0.008) => (Math.random() - 0.5) * amp;
+  const kickNode = (idx, vx, vy, vz) => {
+    nodes[idx].prev.x = nodes[idx].pos.x - (vx + randJit());
+    nodes[idx].prev.y = nodes[idx].pos.y - (vy + randJit(0.005));
+    nodes[idx].prev.z = nodes[idx].pos.z - (vz + randJit());
+  };
+
+  const countUnbuilt = () => {
+    let n = 0;
+    for (let i = 0; i < cabinBlocks.length; i++) {
+      if (!cabinBlocks[i].built) n++;
+    }
+    return n;
+  };
+
+  const countUnbuiltByRes = (resType) => {
+    let n = 0;
+    for (let i = 0; i < cabinBlocks.length; i++) {
+      if (!cabinBlocks[i].built && cabinBlocks[i].resType === resType) n++;
+    }
+    return n;
+  };
+
+  const hasStockForSlot = (slot) => {
+    if (slot.resType === 'cobble') return ai.cobbleStock > 0;
+    if (slot.resType === 'glow') return ai.glowStock > 0;
+    return ai.woodStock > 0;
+  };
+
+  const findNextUnbuiltIdx = () => {
+    if (ai.griefTargetIdx >= 0 && !cabinBlocks[ai.griefTargetIdx].built) {
+      return ai.griefTargetIdx;
+    }
+    ai.griefTargetIdx = -1;
+    for (let i = 0; i < cabinBlocks.length; i++) {
+      if (!cabinBlocks[i].built) return i;
+    }
+    return -1;
+  };
+
+  const findNearestGrownTreeIdx = () => {
+    let bestIdx = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < trees.length; i++) {
+      const tr = trees[i];
+      if (tr.state !== 'grown') continue;
+      const d = Math.hypot(tr.x - ai.x, tr.z - ai.z);
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  const countGrownTrees = () => {
+    let n = 0;
+    for (let i = 0; i < trees.length; i++) {
+      if (trees[i].state === 'grown') n++;
+    }
+    return n;
+  };
+
+  const routeNextBuildStep = () => {
+    ai.crouchTarget = 0;
+    ai.pauseTimer = 0;
+    if (ai.needsCraft) {
+      ai.mode = 'to_craft';
+      ai.path = null;
+      ai.timer = 0;
+      return;
+    }
+    const nextIdx = findNextUnbuiltIdx();
+    if (nextIdx < 0) {
+      ai.cabinCompleted = true;
+      ai.mode = 'admire';
+      ai.path = null;
+      ai.timer = 0;
+      ai.vy = 2.25;
+      return;
+    }
+    const slot = cabinBlocks[nextIdx];
+    ai.buildIdx = nextIdx;
+    ai.path = null;
+    ai.timer = 0;
+    ai.placeDur = 0.15 + Math.random() * 0.11;
+    ai.burstCount = 0;
+    if (!hasStockForSlot(slot)) {
+      if (slot.resType === 'cobble') {
+        ai.mode = 'to_cave';
+        return;
+      }
+      if (slot.resType === 'glow') {
+        ai.mode = 'to_portal';
+        return;
+      }
+      const grownIdx = findNearestGrownTreeIdx();
+      if (grownIdx >= 0) {
+        ai.treeIdx = grownIdx;
+        ai.mode = 'to_tree';
+        return;
+      }
+      ai.woodStock = 6; // fallback if all saplings regrowing
+    }
+    heldBlock.material = slot.mesh.material;
+    ai.mode = 'to_build';
+  };
+
+  const destroyTreeAt = (tr, idleTime, particleScale = 1) => {
+    tr.logs.forEach((l) => {
+      l.visible = false;
+      spawnParticles(tr.x, tr.y + l.position.y, tr.z, 0x5e3f27, 3, 1.3 * particleScale, 0.55);
+    });
+    tr.leavesGroup.visible = false;
+    spawnParticles(
+      tr.x,
+      tr.y + tr.logs.length * b,
+      tr.z,
+      0x387c33,
+      Math.round(11 * particleScale),
+      1.6 * particleScale,
+      0.7
+    );
+    tr.sapling.visible = true;
+    tr.state = 'sapling';
+    tr.chopCount = tr.logs.length;
+    tr.regrowAt = idleTime + 15;
   };
 
   return {
     root,
-    getFocusWorldPos: (out) => torso.getWorldPosition(out),
+    playerRig,
+    playerParts,
+    playerProxy,
+    cabinMeshes,
+    terrainMeshes,
+    getFocusWorldPos: (out) => {
+      root.getWorldPosition(_pVec);
+      torso.getWorldPosition(out);
+      out.lerp(_pVec, 0.72);
+      return out;
+    },
     triggerRagdoll: (now, part = 'torso', localX = 0) => {
-      rag.active = true;
-      rag.phase = 'physics';
-      rag.startTime = now;
-      rag.lastTime = now;
-
-      // Apply a real Verlet velocity impulse directly to the hit body part's nodes!
-      const sideKick = (localX >= 0 ? -1 : 1) * (0.04 + Math.random() * 0.03);
-      const randJitter = () => (Math.random() - 0.5) * 0.025;
-
-      const kickNode = (idx, vx, vy, vz) => {
-        nodes[idx].prev.x = nodes[idx].pos.x - (vx + randJitter());
-        nodes[idx].prev.y = nodes[idx].pos.y - (vy + randJitter() * 0.5);
-        nodes[idx].prev.z = nodes[idx].pos.z - (vz + randJitter());
-      };
-
-      // Light base momentum so whole body reacts, strong localized impulse on hit part
-      nodes.forEach((_, idx) => kickNode(idx, sideKick * 0.3, 0.02, -0.04));
-
-      if (part === 'head') {
-        kickNode(4, sideKick * 1.6, 0.09, -0.22);
-        kickNode(2, sideKick * 0.8, 0.05, -0.12);
-        kickNode(3, sideKick * 0.8, 0.05, -0.12);
-      } else if (part === 'leftArm') {
-        kickNode(5, -0.18, 0.1, -0.2);
-        kickNode(2, -0.12, 0.06, -0.15);
-      } else if (part === 'rightArm') {
-        kickNode(6, 0.18, 0.1, -0.2);
-        kickNode(3, 0.12, 0.06, -0.15);
-      } else if (part === 'leftLeg') {
-        kickNode(7, -0.14, 0.16, -0.24);
-        kickNode(0, -0.06, 0.06, -0.12);
-      } else if (part === 'rightLeg') {
-        kickNode(8, 0.14, 0.16, -0.24);
-        kickNode(1, 0.06, 0.06, -0.12);
-      } else {
-        // Torso gut-punch: chest & hips fly back while limbs trail behind naturally
-        kickNode(0, sideKick, 0.07, -0.17);
-        kickNode(1, sideKick, 0.07, -0.17);
-        kickNode(2, sideKick, 0.08, -0.18);
-        kickNode(3, sideKick, 0.08, -0.18);
+      if (!playerRig.visible) return;
+      kickRagdollFromImpulses(now, () => {
+        const sideKick = (localX >= 0 ? -1 : 1) * (0.014 + Math.random() * 0.01);
+        nodes.forEach((_, idx) => kickNode(idx, sideKick * 0.35, 0.012, -0.014));
+        if (part === 'head') {
+          kickNode(4, sideKick * 1.5, 0.032, -0.068);
+          kickNode(2, sideKick * 0.75, 0.02, -0.042);
+          kickNode(3, sideKick * 0.75, 0.02, -0.042);
+        } else if (part === 'leftArm') {
+          kickNode(5, -0.055, 0.034, -0.062);
+          kickNode(2, -0.036, 0.022, -0.045);
+        } else if (part === 'rightArm') {
+          kickNode(6, 0.055, 0.034, -0.062);
+          kickNode(3, 0.036, 0.022, -0.045);
+        } else if (part === 'leftLeg') {
+          kickNode(7, -0.044, 0.048, -0.072);
+          kickNode(0, -0.02, 0.022, -0.038);
+        } else if (part === 'rightLeg') {
+          kickNode(8, 0.044, 0.048, -0.072);
+          kickNode(1, 0.02, 0.022, -0.038);
+        } else {
+          kickNode(0, sideKick, 0.026, -0.052);
+          kickNode(1, sideKick, 0.026, -0.052);
+          kickNode(2, sideKick, 0.03, -0.056);
+          kickNode(3, sideKick, 0.03, -0.056);
+        }
+      });
+    },
+    breakCabinBlock: (mesh, now) => {
+      const idx = mesh.userData?.cabinIdx;
+      if (idx === undefined) return;
+      const slot = cabinBlocks[idx];
+      if (!slot || !slot.built) return;
+      slot.built = false;
+      slot.mesh.visible = false;
+      slot.mesh.scale.setScalar(0.001);
+      spawnParticles(slot.x, slot.y, slot.z, slot.particleColor, 10, 1.4, 0.7);
+      ai.griefTargetIdx = idx;
+      ai.cabinCompleted = false;
+      if (!rag.active && ai.mode !== 'flee_tnt' && playerRig.visible) {
+        ai.mode = 'react_grief';
+        ai.path = null;
+        ai.timer = 0;
+        ai.vy = Math.max(ai.vy, 1.3);
       }
     },
+    dropTNT: (localPoint, now) => {
+      const tnt = tntPool.find((t) => !t.active) || tntPool[0];
+      const gx = xToCell(localPoint.x);
+      const gz = zToCell(localPoint.z);
+      const sx = cellToX(gx);
+      const sz = cellToZ(gz);
+      const floorY = getSurfaceY(sx, sz) + b * 0.5;
+      tnt.active = true;
+      tnt.detonated = false;
+      tnt.x = sx;
+      tnt.z = sz;
+      tnt.floorY = floorY;
+      tnt.y = floorY + 1.15;
+      tnt.vy = 0;
+      tnt.startTime = now;
+      tnt.flashUntil = 0;
+      tnt.mesh.material = mat.tnt;
+      tnt.mesh.position.set(sx, tnt.y, sz);
+      tnt.mesh.scale.setScalar(1);
+      tnt.mesh.visible = true;
+      tnt.flash.visible = false;
+    },
     setPose: (phase, idleTime) => {
-      const walkSwing = Math.sin(phase * 4.5 + 0.65 + idleTime * 0.94) * 0.48;
-      const walkY = Math.abs(Math.cos(phase * 4.5 + 0.65 + idleTime * 0.94)) * 0.04;
-      computeWalkNodes(walkSwing, walkY, _targetNodes);
+      root.rotation.y = -0.40 + phase * 0.2;
+      const aiDt = Math.min(0.05, Math.max(0.001, idleTime - ai.lastTime));
+      ai.lastTime = idleTime;
+
+      torchLight.intensity = 0.4 + Math.sin(idleTime * 11) * 0.04 + Math.cos(idleTime * 17) * 0.03;
+      portalLight.intensity = 0.42 + Math.sin(idleTime * 5.2) * 0.08;
+      if (mat.portalTex) mat.portalTex.offset.y = (idleTime * 0.65) % 1;
+
+      // Gentle rising chimney smoke once chimney is built
+      if (chimneyTopBlock && chimneyTopBlock.built) {
+        ai.smokeTimer += aiDt;
+        if (ai.smokeTimer >= 0.42) {
+          ai.smokeTimer = 0;
+          spawnParticles(
+            chimneyTopBlock.x,
+            chimneyTopBlock.y + b * 0.55,
+            chimneyTopBlock.z,
+            0xd0d6de,
+            1,
+            0.12,
+            1.4,
+            -0.35
+          );
+        }
+      }
+
+      // Sapling -> Tree regrowth when Steve isn't standing on that cell
+      const pgxNow = xToCell(ai.x);
+      const pgzNow = zToCell(ai.z);
+      for (let i = 0; i < trees.length; i++) {
+        const tr = trees[i];
+        if (tr.state === 'sapling' && idleTime >= tr.regrowAt && !(tr.gx === pgxNow && tr.gz === pgzNow)) {
+          tr.state = 'grown';
+          tr.chopCount = 0;
+          tr.sapling.visible = false;
+          tr.logs.forEach((l) => {
+            l.visible = true;
+          });
+          tr.leavesGroup.visible = true;
+          spawnParticles(tr.x, tr.y + b * 1.5, tr.z, 0x387c33, 6, 0.9, 0.45);
+        }
+      }
+
+      // Update Primed TNT fuses & detonations
+      let closestTnt = null;
+      let closestTntDist = Infinity;
+      for (let i = 0; i < tntPool.length; i++) {
+        const t = tntPool[i];
+        if (!t.active) continue;
+
+        if (!t.detonated) {
+          t.vy -= 11.5 * aiDt;
+          t.y += t.vy * aiDt;
+          if (t.y <= t.floorY) {
+            t.y = t.floorY;
+            if (Math.abs(t.vy) > 0.6) t.vy = -t.vy * 0.35;
+            else t.vy = 0;
+          }
+
+          const fuseElapsed = idleTime - t.startTime;
+          const fuseDur = 1.35;
+          const flashFreq = 6 + (fuseElapsed / fuseDur) * 18;
+          const isWhiteFlash = Math.sin(fuseElapsed * flashFreq * Math.PI) > 0;
+          t.mesh.material = isWhiteFlash ? mat.tntFlash : mat.tnt;
+
+          const swell = fuseElapsed > 0.9 ? 1 + ((fuseElapsed - 0.9) / 0.45) * 0.22 : 1;
+          t.mesh.scale.setScalar(swell);
+          t.mesh.position.set(t.x, t.y, t.z);
+
+          if (Math.random() < aiDt * 18) {
+            spawnParticles(t.x, t.y + b * 0.55, t.z, 0xffb347, 1, 0.7, 0.35);
+          }
+
+          const dToPlayer = Math.hypot(t.x - ai.x, t.z - ai.z);
+          if (playerRig.visible && dToPlayer < closestTntDist) {
+            closestTntDist = dToPlayer;
+            closestTnt = t;
+          }
+
+          if (fuseElapsed >= fuseDur) {
+            t.detonated = true;
+            t.flashUntil = idleTime + 0.34;
+            t.mesh.visible = false;
+            t.flash.position.set(t.x, t.y, t.z);
+            t.flash.scale.setScalar(0.35);
+            t.flash.material.opacity = 0.85;
+            t.flash.visible = true;
+
+            spawnParticles(t.x, t.y + 0.05, t.z, 0xd8432e, 10, 2.2, 0.75);
+            spawnParticles(t.x, t.y + 0.08, t.z, 0xf2f2f2, 12, 1.9, 0.85);
+
+            // Destroy nearby grown trees within blast radius
+            for (let ti = 0; ti < trees.length; ti++) {
+              const tr = trees[ti];
+              if (tr.state === 'grown' && Math.hypot(tr.x - t.x, tr.z - t.z) < 0.65) {
+                destroyTreeAt(tr, idleTime, 1.1);
+              }
+            }
+
+            // Break nearby built cabin blocks within blast radius
+            for (let k = 0; k < cabinBlocks.length; k++) {
+              const cb = cabinBlocks[k];
+              if (cb.built && Math.hypot(cb.x - t.x, cb.z - t.z) < 0.58) {
+                cb.built = false;
+                cb.mesh.visible = false;
+                cb.mesh.scale.setScalar(0.001);
+                spawnParticles(cb.x, cb.y, cb.z, cb.particleColor, 4, 1.6, 0.65);
+                ai.cabinCompleted = false;
+                if (ai.griefTargetIdx < 0) ai.griefTargetIdx = k;
+              }
+            }
+
+            if (playerRig.visible && dToPlayer < 1.35) {
+              const bx = ai.x - t.x;
+              const bz = ai.z - t.z;
+              const bLen = Math.hypot(bx, bz) || 0.001;
+              const falloff = Math.max(0.35, 1 - dToPlayer / 1.45);
+              const cosY = Math.cos(-ai.yaw);
+              const sinY = Math.sin(-ai.yaw);
+              const ldx = (bx / bLen) * cosY + (bz / bLen) * sinY;
+              const ldz = -(bx / bLen) * sinY + (bz / bLen) * cosY;
+              kickRagdollFromImpulses(idleTime, () => {
+                nodes.forEach((_, idx) => {
+                  const headBoost = idx === 4 ? 1.35 : idx >= 5 ? 1.2 : 1.0;
+                  kickNode(
+                    idx,
+                    ldx * 0.068 * falloff * headBoost,
+                    (0.055 + (idx === 4 ? 0.025 : 0)) * falloff,
+                    ldz * 0.068 * falloff * headBoost
+                  );
+                });
+              });
+            }
+          }
+        } else {
+          const rem = t.flashUntil - idleTime;
+          if (rem <= 0) {
+            t.active = false;
+            t.flash.visible = false;
+          } else {
+            const pFlash = 1 - rem / 0.34;
+            t.flash.scale.setScalar(0.35 + pFlash * 1.45);
+            t.flash.material.opacity = (1 - pFlash) * 0.75;
+          }
+        }
+      }
+
+      // Update pooled particles
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const p = particles[i];
+        if (!p.active) continue;
+        p.life += aiDt;
+        if (p.life >= p.maxLife) {
+          p.active = false;
+          _pScale.set(0, 0, 0);
+          _pMat4.compose(_pVec.set(0, -10, 0), _pQuat, _pScale);
+          particleMesh.setMatrixAt(i, _pMat4);
+          continue;
+        }
+        p.vy -= p.grav * aiDt;
+        p.x += p.vx * aiDt;
+        p.y += p.vy * aiDt;
+        p.z += p.vz * aiDt;
+        p.rx += p.vrx * aiDt;
+        p.ry += p.vry * aiDt;
+        if (p.grav > 0) {
+          const groundY = getSurfaceY(p.x, p.z) + b * 0.1;
+          if (p.y < groundY) {
+            p.y = groundY;
+            p.vy = -p.vy * 0.35;
+            p.vx *= 0.72;
+            p.vz *= 0.72;
+          }
+        }
+        const s = p.scale * (1 - Math.pow(p.life / p.maxLife, 1.8));
+        _pVec.set(p.x, p.y, p.z);
+        _pQuat.setFromEuler(_pEuler.set(p.rx, p.ry, 0));
+        _pScale.set(s, s, s);
+        _pMat4.compose(_pVec, _pQuat, _pScale);
+        particleMesh.setMatrixAt(i, _pMat4);
+      }
+      particleMesh.instanceMatrix.needsUpdate = true;
+
+      let legSwing = 0;
+      let rightArmSwing = 0;
+      let leftArmSwing = 0;
+      let walkY = 0;
+
+      // Run autonomous human-paced Steve AI when not ragdolling
+      if (!rag.active) {
+        ai.swingAnim = Math.max(0, ai.swingAnim - aiDt / 0.19);
+        ai.sprintJumpCd = Math.max(0, ai.sprintJumpCd - aiDt);
+        ai.glanceTimer -= aiDt;
+        if (ai.glanceTimer <= 0) {
+          ai.glanceTimer = 0.65 + Math.random() * 1.15;
+          ai.glanceYaw = (Math.random() - 0.5) * 0.68;
+          ai.glancePitch = -0.18 + Math.random() * 0.30;
+          ai.lookLandmarkIdx = Math.floor(Math.random() * (lookLandmarks.length + 1));
+        }
+
+        const wrapAngle = (a) => {
+          while (a > Math.PI) a -= Math.PI * 2;
+          while (a < -Math.PI) a += Math.PI * 2;
+          return a;
+        };
+
+        const steerYaw = (targetYaw, rate = 8.5) => {
+          const diff = wrapAngle(targetYaw - ai.yaw);
+          ai.yaw += diff * Math.min(1, aiDt * rate);
+        };
+
+        const aimHeadAt = (tx, ty, tz, bodyFollowMode = 'deadzone', useGlance = false) => {
+          const baseYaw = Math.atan2(tx - ai.x, tz - ai.z);
+          const desiredYaw = baseYaw + (useGlance ? ai.glanceYaw : 0);
+          if (bodyFollowMode === 'move') {
+            if (Math.hypot(ai.vx, ai.vz) > 0.08) {
+              steerYaw(Math.atan2(ai.vx, ai.vz), 8.5);
+            }
+          } else if (bodyFollowMode === 'face') {
+            steerYaw(desiredYaw, 7.5);
+          } else {
+            const relBody = wrapAngle(desiredYaw - ai.yaw);
+            if (Math.abs(relBody) > 0.45) {
+              steerYaw(desiredYaw - Math.sign(relBody) * 0.45, 6);
+            }
+          }
+          const relYaw = wrapAngle(desiredYaw - ai.yaw);
+          const clampedYaw = Math.max(-0.85, Math.min(0.85, relYaw));
+          const distXZ = Math.hypot(tx - ai.x, tz - ai.z) || 0.001;
+          const desiredPitch = Math.max(
+            -0.58,
+            Math.min(0.52, -(ty - (ai.y + 28 * px)) / distXZ + (useGlance ? ai.glancePitch : 0))
+          );
+          ai.headYaw += (clampedYaw - ai.headYaw) * Math.min(1, aiDt * 14);
+          ai.headPitch += (desiredPitch - ai.headPitch) * Math.min(1, aiDt * 14);
+        };
+
+        const minChunkX = cellToX(0) - 0.25 * b;
+        const maxChunkX = cellToX(GRID_X - 1) + 0.25 * b;
+        const minChunkZ = cellToZ(0) - 0.25 * b;
+        const maxChunkZ = cellToZ(GRID_Z - 1) + 0.25 * b;
+
+        const tryMoveHorizontal = (dx, dz) => {
+          const curGxNow = xToCell(ai.x);
+          const curGzNow = zToCell(ai.z);
+          const curHNow = heightMap[curGxNow][curGzNow];
+          if (dx !== 0) {
+            const nx = Math.max(minChunkX, Math.min(maxChunkX, ai.x + dx));
+            const nxGx = xToCell(nx);
+            if (!isCellBlocked(nxGx, curGzNow) && Math.abs(heightMap[nxGx][curGzNow] - curHNow) <= 1) {
+              ai.x = nx;
+            } else {
+              ai.vx = 0;
+            }
+          }
+          const updatedGx = xToCell(ai.x);
+          const updatedH = heightMap[updatedGx][curGzNow];
+          if (dz !== 0) {
+            const nz = Math.max(minChunkZ, Math.min(maxChunkZ, ai.z + dz));
+            const nzGz = zToCell(nz);
+            if (!isCellBlocked(updatedGx, nzGz) && Math.abs(heightMap[updatedGx][nzGz] - updatedH) <= 1) {
+              ai.z = nz;
+            } else {
+              ai.vz = 0;
+            }
+          }
+        };
+
+        let didMovePath = false;
+
+        const followPath = (baseSpeed = 1.05, allowSprintJump = true) => {
+          if (!ai.path) return 'no_path';
+          while (ai.pathIdx < ai.path.length) {
+            const wp = ai.path[ai.pathIdx];
+            const dist = Math.hypot(wp.x - ai.x, wp.z - ai.z);
+            const isLast = ai.pathIdx >= ai.path.length - 1;
+            if (!isLast) {
+              const nextWp = ai.path[ai.pathIdx + 1];
+              if (
+                dist < 0.04 ||
+                (dist < 0.44 * b && heightMap[nextWp.gx][nextWp.gz] === heightMap[wp.gx][wp.gz])
+              ) {
+                ai.pathIdx += 1;
+                ai.stepStuckTimer = 0;
+                continue;
+              }
+            } else if (dist < 0.08 * b) {
+              ai.pathIdx += 1;
+              ai.stepStuckTimer = 0;
+              break;
+            }
+            if (isCellBlocked(wp.gx, wp.gz)) {
+              ai.path = null;
+              return 'blocked';
+            }
+            ai.stepStuckTimer += aiDt;
+            if (ai.stepStuckTimer > 2.2) {
+              ai.path = null;
+              ai.stepStuckTimer = 0;
+              return 'blocked';
+            }
+
+            const dx = wp.x - ai.x;
+            const dz = wp.z - ai.z;
+            const dLen = Math.hypot(dx, dz) || 0.001;
+            const dirX = dx / dLen;
+            const dirZ = dz / dLen;
+
+            // Ease out smoothly on final approach
+            let targetSpeed = baseSpeed;
+            if (isLast && dLen < 0.55 * b) {
+              targetSpeed = baseSpeed * Math.max(0.35, dLen / (0.55 * b));
+            }
+
+            const onGround = ai.vy === 0 && Math.abs(ai.y - getSurfaceY(ai.x, ai.z)) < 0.015;
+            const curCellH = heightMap[xToCell(ai.x)][zToCell(ai.z)];
+
+            // Anticipatory ledge jump before stepping onto higher block
+            const lookAheadGx = xToCell(ai.x + dirX * 0.45 * b);
+            const lookAheadGz = zToCell(ai.z + dirZ * 0.45 * b);
+            if (
+              onGround &&
+              !isCellBlocked(lookAheadGx, lookAheadGz) &&
+              heightMap[lookAheadGx][lookAheadGz] === curCellH + 1
+            ) {
+              ai.vy = 2.38;
+            } else if (allowSprintJump && onGround && baseSpeed > 0.65 && ai.sprintJumpCd <= 0) {
+              const lastWp = ai.path[ai.path.length - 1];
+              const remDist = Math.hypot(lastWp.x - ai.x, lastWp.z - ai.z);
+              const jumpGx = xToCell(ai.x + dirX * 1.1 * b);
+              const jumpGz = zToCell(ai.z + dirZ * 1.1 * b);
+              if (
+                remDist > 2.6 * b &&
+                !isCellBlocked(jumpGx, jumpGz) &&
+                heightMap[jumpGx][jumpGz] === curCellH
+              ) {
+                ai.vy = 2.02;
+                targetSpeed *= 1.22;
+                ai.sprintJumpCd = 1.0 + Math.random() * 1.3;
+              }
+            }
+
+            const desVx = dirX * targetSpeed;
+            const desVz = dirZ * targetSpeed;
+            const accel = onGround ? 13 : 5.5;
+            const blend = Math.min(1, accel * aiDt);
+            ai.vx += (desVx - ai.vx) * blend;
+            ai.vz += (desVz - ai.vz) * blend;
+
+            tryMoveHorizontal(ai.vx * aiDt, ai.vz * aiDt);
+            didMovePath = true;
+            return 'moving';
+          }
+          return 'arrived';
+        };
+
+        const curGx = xToCell(ai.x);
+        const curGz = zToCell(ai.z);
+        if (isCellBlocked(curGx, curGz) && playerRig.visible) {
+          const safe = nearestWalkableCell(curGx, curGz);
+          ai.x = cellToX(safe.gx);
+          ai.z = cellToZ(safe.gz);
+          ai.vx = 0;
+          ai.vz = 0;
+          ai.path = null;
+        }
+
+        const standFloorY = getSurfaceY(ai.x, ai.z);
+        if (ai.y > standFloorY + 0.002 || ai.vy > 0) {
+          ai.vy -= 12.5 * aiDt;
+          ai.y += ai.vy * aiDt;
+          if (ai.y <= standFloorY) {
+            ai.y = standFloorY;
+            ai.vy = 0;
+          }
+        } else {
+          ai.y = standFloorY;
+          ai.vy = 0;
+        }
+
+        if (closestTnt && closestTntDist < 1.55 && ai.mode !== 'flee_tnt' && playerRig.visible) {
+          ai.mode = 'flee_tnt';
+          ai.crouchTarget = 0;
+          ai.pauseTimer = 0;
+          ai.path = null;
+        }
+
+        if (ai.mode === 'flee_tnt') {
+          if (!closestTnt || closestTntDist >= 1.85) {
+            ai.needsCraft = false;
+            routeNextBuildStep();
+          } else {
+            if (!ai.path) {
+              ai.path = findFleePath(
+                xToCell(ai.x),
+                zToCell(ai.z),
+                closestTnt.x,
+                closestTnt.z,
+                ai.x,
+                ai.z
+              );
+              ai.pathIdx = 0;
+              ai.stepStuckTimer = 0;
+            }
+            const status = followPath(1.42, true);
+            aimHeadAt(closestTnt.x, closestTnt.y, closestTnt.z, 'move', false);
+            if (ai.vy === 0 && ai.y <= standFloorY + 0.005 && Math.random() < aiDt * 2.2) {
+              ai.vy = 2.15;
+            }
+            if (status === 'arrived') ai.path = null;
+          }
+        } else if (ai.mode === 'react_grief') {
+          ai.timer += aiDt;
+          const slot = cabinBlocks[ai.griefTargetIdx >= 0 ? ai.griefTargetIdx : 0];
+          aimHeadAt(slot.x, slot.y, slot.z, 'deadzone', false);
+          if (ai.timer >= 0.42) {
+            ai.needsCraft = false;
+            routeNextBuildStep();
+          }
+        } else if (ai.mode === 'to_cave') {
+          if (!ai.path) {
+            ai.path = findPathToCell(xToCell(ai.x), zToCell(ai.z), 3, 5, ai.x, ai.z, false);
+            ai.pathIdx = 0;
+            ai.stepStuckTimer = 0;
+          }
+          aimHeadAt(cellToX(3), baseOffset + 5.5 * b, cellToZ(5), 'move', false);
+          const status = followPath(1.06, true);
+          if (status === 'arrived' || status === 'no_path') {
+            ai.mode = 'in_cave';
+            ai.path = null;
+            ai.timer = 0;
+            ai.chopPulse = 0;
+            ai.actionCd = 0.25;
+            ai.burstCount = 0;
+            ai.vx = 0;
+            ai.vz = 0;
+            playerRig.visible = false;
+            spawnParticles(cellToX(4), baseOffset + 5.6 * b, cellToZ(5), 0x87909c, 8, 1.25, 0.55);
+          }
+        } else if (ai.mode === 'in_cave') {
+          playerRig.visible = false;
+          ai.timer += aiDt;
+          ai.chopPulse += aiDt;
+          if (ai.chopPulse >= ai.actionCd) {
+            ai.chopPulse = 0;
+            ai.burstCount += 1;
+            if (ai.burstCount >= 3) {
+              ai.burstCount = 0;
+              ai.actionCd = 0.45 + Math.random() * 0.30;
+            } else {
+              ai.actionCd = 0.24 + Math.random() * 0.11;
+            }
+            spawnParticles(
+              cellToX(4.3),
+              baseOffset + 5.45 * b,
+              cellToZ(5),
+              Math.random() < 0.25 ? 0x67707d : 0x87909c,
+              5,
+              1.15,
+              0.55
+            );
+          }
+          if (ai.timer >= 2.5) {
+            playerRig.visible = true;
+            ai.x = cellToX(3);
+            ai.z = cellToZ(5);
+            ai.y = getSurfaceY(ai.x, ai.z);
+            ai.yaw = Math.PI * 0.5;
+            ai.vx = 0;
+            ai.vz = 0;
+            ai.cobbleStock += 18;
+            ai.mode = 'exit_cave';
+            ai.path = findPathToCell(3, 5, 5, 5, ai.x, ai.z, false);
+            ai.pathIdx = 0;
+            ai.stepStuckTimer = 0;
+          }
+        } else if (ai.mode === 'exit_cave') {
+          aimHeadAt(cellToX(7), baseOffset + 4.5 * b, cellToZ(5), 'move', true);
+          const status = followPath(1.02, false);
+          if (status === 'arrived' || status === 'no_path') {
+            routeNextBuildStep();
+          }
+        } else if (ai.mode === 'to_portal') {
+          if (!ai.path) {
+            ai.path = findPathToCell(xToCell(ai.x), zToCell(ai.z), 18, 3, ai.x, ai.z, false);
+            ai.pathIdx = 0;
+            ai.stepStuckTimer = 0;
+          }
+          aimHeadAt(cellToX(18.5), baseOffset + 6.4 * b, cellToZ(3), 'move', false);
+          const status = followPath(1.06, true);
+          if (status === 'arrived' || status === 'no_path') {
+            ai.mode = 'portal_charge';
+            ai.path = null;
+            ai.timer = 0;
+            ai.chopPulse = 0;
+            ai.x = cellToX(18.5);
+            ai.z = cellToZ(3);
+            ai.vx = 0;
+            ai.vz = 0;
+          }
+        } else if (ai.mode === 'portal_charge') {
+          ai.timer += aiDt;
+          ai.chopPulse += aiDt;
+          aimHeadAt(cellToX(18.5), baseOffset + 6.8 * b, cellToZ(2.5), 'deadzone', true);
+          if (ai.chopPulse >= 0.14) {
+            ai.chopPulse = 0;
+            spawnParticles(
+              cellToX(18.5),
+              ai.y + b,
+              cellToZ(3),
+              0x9b4dff,
+              4,
+              0.9,
+              0.55
+            );
+          }
+          if (ai.timer >= 0.65) {
+            ai.mode = 'in_nether';
+            ai.timer = 0;
+            ai.chopPulse = 0;
+            ai.netherDur = 2.0 + Math.random() * 0.6;
+            playerRig.visible = false;
+            spawnParticles(cellToX(18.5), baseOffset + 6.2 * b, cellToZ(3), 0x9b4dff, 14, 1.4, 0.7);
+          }
+        } else if (ai.mode === 'in_nether') {
+          playerRig.visible = false;
+          ai.timer += aiDt;
+          ai.chopPulse += aiDt;
+          if (ai.chopPulse >= 0.32) {
+            ai.chopPulse = 0;
+            spawnParticles(
+              cellToX(18.5),
+              baseOffset + 6.3 * b,
+              cellToZ(3.2),
+              Math.random() < 0.6 ? 0x9b4dff : 0xffbe5c,
+              5,
+              1.1,
+              0.65
+            );
+          }
+          if (ai.timer >= ai.netherDur) {
+            playerRig.visible = true;
+            ai.x = cellToX(18.5);
+            ai.z = cellToZ(3);
+            ai.y = getSurfaceY(ai.x, ai.z);
+            ai.yaw = 0;
+            ai.vx = 0;
+            ai.vz = 0;
+            ai.glowStock += 16;
+            spawnParticles(ai.x, ai.y + b, ai.z, 0xffbe5c, 10, 1.15, 0.6);
+            ai.mode = 'exit_portal';
+            ai.path = findPathToCell(18, 3, 18, 4, ai.x, ai.z, false);
+            ai.pathIdx = 0;
+            ai.stepStuckTimer = 0;
+          }
+        } else if (ai.mode === 'exit_portal') {
+          aimHeadAt(cellToX(11), baseOffset + 5.5 * b, cellToZ(8), 'move', true);
+          const status = followPath(0.98, false);
+          if (status === 'arrived' || status === 'no_path') {
+            routeNextBuildStep();
+          }
+        } else if (ai.mode === 'to_tree') {
+          const grownIdx = findNearestGrownTreeIdx();
+          if (grownIdx < 0) {
+            ai.woodStock = Math.max(ai.woodStock, 10);
+            routeNextBuildStep();
+          } else {
+            if (trees[ai.treeIdx]?.state !== 'grown') ai.treeIdx = grownIdx;
+            const tr = trees[ai.treeIdx];
+            if (!ai.path) {
+              ai.path = findPathToAdjacent(xToCell(ai.x), zToCell(ai.z), tr.gx, tr.gz, ai.x, ai.z);
+              ai.pathIdx = 0;
+              ai.stepStuckTimer = 0;
+            }
+            aimHeadAt(tr.x, tr.y + b * 1.5, tr.z, 'move', false);
+            const status = followPath(1.04, true);
+            if (status === 'arrived') {
+              ai.mode = 'chopping';
+              ai.path = null;
+              ai.timer = 0;
+              ai.chopPulse = 0;
+              ai.actionCd = 0.26 + Math.random() * 0.13;
+              ai.pauseTimer = 0;
+            } else if (status === 'no_path') {
+              ai.treeIdx = (ai.treeIdx + 1) % trees.length;
+              ai.path = null;
+            }
+          }
+        } else if (ai.mode === 'chopping') {
+          const tr = trees[ai.treeIdx];
+          if (ai.pauseTimer > 0) {
+            ai.pauseTimer -= aiDt;
+            const lm = lookLandmarks[ai.lookLandmarkIdx % lookLandmarks.length];
+            aimHeadAt(lm[0], lm[1], lm[2], 'deadzone', true);
+            if (ai.pauseTimer <= 0) {
+              ai.pauseTimer = 0;
+              const neededWood = countUnbuiltByRes('wood');
+              if (neededWood > ai.woodStock && ai.woodStock < 36 && countGrownTrees() > 0) {
+                ai.treeIdx = findNearestGrownTreeIdx();
+                ai.mode = 'to_tree';
+              } else {
+                ai.needsCraft = true;
+                routeNextBuildStep();
+              }
+            }
+          } else if (!tr || tr.state !== 'grown') {
+            ai.mode = 'to_tree';
+            ai.path = null;
+            ai.timer = 0;
+          } else {
+            const logY = tr.y + (Math.min(tr.chopCount, tr.logs.length - 1) + 0.5) * b;
+            aimHeadAt(tr.x, logY, tr.z, 'deadzone', false);
+            ai.timer += aiDt;
+            ai.chopPulse += aiDt;
+
+            if (ai.chopPulse >= ai.actionCd) {
+              ai.chopPulse = 0;
+              ai.actionCd = 0.26 + Math.random() * 0.13;
+              ai.swingAnim = 1;
+              const log = tr.logs[tr.chopCount];
+              if (log) {
+                log.visible = false;
+                spawnParticles(tr.x, tr.y + log.position.y, tr.z, 0x5e3f27, 6, 1.25, 0.55);
+              }
+              tr.chopCount += 1;
+
+              if (tr.chopCount >= tr.logs.length) {
+                destroyTreeAt(tr, idleTime, 1.0);
+                ai.woodStock += 16;
+                ai.path = null;
+                ai.timer = 0;
+                ai.pauseTimer = 0.22 + Math.random() * 0.16; // brief pickup pause
+              }
+            }
+          }
+        } else if (ai.mode === 'to_craft') {
+          if (!ai.path) {
+            ai.path = findPathToAdjacent(xToCell(ai.x), zToCell(ai.z), 7, 5, ai.x, ai.z);
+            ai.pathIdx = 0;
+            ai.stepStuckTimer = 0;
+          }
+          aimHeadAt(cellToX(7), baseOffset + 3.9 * b, cellToZ(5), 'move', false);
+          const status = followPath(1.04, true);
+          if (status === 'arrived' || status === 'no_path') {
+            ai.mode = 'crafting';
+            ai.path = null;
+            ai.timer = 0;
+            ai.chopPulse = 0;
+            ai.actionCd = 0.24 + Math.random() * 0.14;
+            ai.pauseTimer = 0.65 + Math.random() * 0.35;
+            ai.swingAnim = 1;
+          }
+        } else if (ai.mode === 'crafting') {
+          ai.timer += aiDt;
+          ai.chopPulse += aiDt;
+          aimHeadAt(cellToX(7), baseOffset + 3.6 * b, cellToZ(5), 'deadzone', false);
+          if (ai.chopPulse >= ai.actionCd && ai.timer < ai.pauseTimer - 0.1) {
+            ai.chopPulse = 0;
+            ai.actionCd = 0.32 + Math.random() * 0.18;
+            ai.swingAnim = 1;
+            spawnParticles(cellToX(7), baseOffset + 4.15 * b, cellToZ(5), 0xc49660, 4, 0.75, 0.4);
+          }
+          if (ai.timer >= ai.pauseTimer) {
+            ai.needsCraft = false;
+            ai.pauseTimer = 0;
+            routeNextBuildStep();
+          }
+        } else if (ai.mode === 'to_build') {
+          const nextIdx = findNextUnbuiltIdx();
+          if (nextIdx < 0) {
+            ai.cabinCompleted = true;
+            ai.mode = 'admire';
+            ai.path = null;
+            ai.timer = 0;
+            ai.vy = 2.25;
+          } else {
+            const slot = cabinBlocks[nextIdx];
+            if (!hasStockForSlot(slot)) {
+              routeNextBuildStep();
+            } else {
+              ai.buildIdx = nextIdx;
+              heldBlock.material = slot.mesh.material;
+              if (!ai.path) {
+                ai.path = findPathToAdjacent(
+                  xToCell(ai.x),
+                  zToCell(ai.z),
+                  slot.gx,
+                  slot.gz,
+                  ai.x,
+                  ai.z
+                );
+                ai.pathIdx = 0;
+                ai.stepStuckTimer = 0;
+              }
+              aimHeadAt(slot.x, slot.y, slot.z, 'move', false);
+              const status = followPath(1.06, true);
+              if (status === 'arrived' || status === 'no_path') {
+                ai.mode = 'building';
+                ai.path = null;
+                ai.timer = 0;
+                ai.placeDur = 0.15 + Math.random() * 0.11;
+                ai.burstCount = 0;
+                ai.pauseTimer = 0;
+                ai.strafeTimer = 0.35 + Math.random() * 0.3;
+                ai.strafeDir = Math.random() < 0.5 ? 1 : -1;
+                ai.swingAnim = 1;
+                ai.crouchTarget = slot.y <= ai.y + 1.1 * b && Math.random() < 0.45 ? 1 : 0;
+                if (slot.y > ai.y + 3 * b && ai.vy === 0 && Math.random() < 0.45) {
+                  ai.vy = 1.9;
+                }
+                slot.mesh.visible = true;
+                slot.mesh.scale.setScalar(0.01);
+                slot.built = true;
+                if (ai.griefTargetIdx === ai.buildIdx) ai.griefTargetIdx = -1;
+              }
+            }
+          }
+        } else if (ai.mode === 'building') {
+          const slot = cabinBlocks[ai.buildIdx];
+          heldBlock.material = slot.mesh.material;
+          if (ai.pauseTimer > 0) {
+            ai.pauseTimer -= aiDt;
+            ai.crouchTarget = 0;
+            aimHeadAt(slot.x, slot.y, slot.z, 'deadzone', true);
+            if (ai.pauseTimer <= 0) {
+              ai.pauseTimer = 0;
+              ai.timer = 0;
+              const nextIdx = findNextUnbuiltIdx();
+              if (nextIdx < 0) {
+                ai.cabinCompleted = true;
+                ai.mode = 'admire';
+                ai.path = null;
+                ai.vy = 2.25;
+              } else {
+                const nextSlot = cabinBlocks[nextIdx];
+                if (!hasStockForSlot(nextSlot)) {
+                  routeNextBuildStep();
+                } else {
+                  const pgx = xToCell(ai.x);
+                  const pgz = zToCell(ai.z);
+                  ai.buildIdx = nextIdx;
+                  if (Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= 3.8) {
+                    ai.placeDur = 0.15 + Math.random() * 0.11;
+                    ai.swingAnim = 1;
+                    ai.crouchTarget =
+                      nextSlot.y <= ai.y + 1.1 * b && Math.random() < 0.4 ? 1 : 0;
+                    if (nextSlot.y > ai.y + 3 * b && ai.vy === 0 && Math.random() < 0.4) {
+                      ai.vy = 1.9;
+                    }
+                    nextSlot.mesh.visible = true;
+                    nextSlot.mesh.scale.setScalar(0.01);
+                    nextSlot.built = true;
+                    if (ai.griefTargetIdx === nextIdx) ai.griefTargetIdx = -1;
+                  } else {
+                    ai.mode = 'to_build';
+                    ai.path = null;
+                  }
+                }
+              }
+            }
+          } else {
+            aimHeadAt(slot.x, slot.y, slot.z, 'deadzone', false);
+
+            // Subtle live strafe along tangent perpendicular to target block
+            const bx = slot.x - ai.x;
+            const bz = slot.z - ai.z;
+            const bDist = Math.hypot(bx, bz) || 0.001;
+            const tanX = (-bz / bDist) * ai.strafeDir;
+            const tanZ = (bx / bDist) * ai.strafeDir;
+            const strafeSpd = 0.24;
+            const sgx = xToCell(ai.x + tanX * strafeSpd * aiDt);
+            const sgz = zToCell(ai.z + tanZ * strafeSpd * aiDt);
+            if (!isCellBlocked(sgx, sgz) && heightMap[sgx][sgz] === heightMap[curGx][curGz]) {
+              tryMoveHorizontal(tanX * strafeSpd * aiDt, tanZ * strafeSpd * aiDt);
+            }
+            ai.strafeTimer -= aiDt;
+            if (ai.strafeTimer <= 0) {
+              ai.strafeTimer = 0.35 + Math.random() * 0.45;
+              ai.strafeDir = -ai.strafeDir;
+            }
+
+            ai.timer += aiDt;
+            const pop = Math.min(1, ai.timer / ai.placeDur);
+            slot.mesh.scale.setScalar(1 - Math.pow(1 - pop, 3));
+
+            if (ai.timer >= ai.placeDur) {
+              slot.mesh.scale.setScalar(1);
+              spawnParticles(slot.x, slot.y, slot.z, slot.particleColor, 3, 0.8, 0.35);
+              if (slot.resType === 'cobble') ai.cobbleStock = Math.max(0, ai.cobbleStock - 1);
+              else if (slot.resType === 'glow') ai.glowStock = Math.max(0, ai.glowStock - 1);
+              else ai.woodStock = Math.max(0, ai.woodStock - 1);
+              ai.timer = 0;
+              ai.burstCount += 1;
+
+              const nextIdx = findNextUnbuiltIdx();
+              if (nextIdx < 0) {
+                ai.crouchTarget = 0;
+                ai.cabinCompleted = true;
+                ai.mode = 'admire';
+                ai.path = null;
+                ai.vy = 2.25;
+              } else {
+                const nextSlot = cabinBlocks[nextIdx];
+                if (!hasStockForSlot(nextSlot)) {
+                  routeNextBuildStep();
+                } else {
+                  const pgx = xToCell(ai.x);
+                  const pgz = zToCell(ai.z);
+                  const maxBurst = 3 + (nextIdx % 3); // 3..5 blocks before brief re-aim pause
+                  if (
+                    ai.burstCount >= maxBurst &&
+                    Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= 3.8
+                  ) {
+                    ai.burstCount = 0;
+                    ai.pauseTimer = 0.25 + Math.random() * 0.25;
+                  } else if (Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= 3.8) {
+                    ai.buildIdx = nextIdx;
+                    ai.placeDur = 0.15 + Math.random() * 0.11;
+                    ai.swingAnim = 1;
+                    ai.crouchTarget =
+                      nextSlot.y <= ai.y + 1.1 * b && Math.random() < 0.4 ? 1 : 0;
+                    if (nextSlot.y > ai.y + 3 * b && ai.vy === 0 && Math.random() < 0.4) {
+                      ai.vy = 1.9;
+                    }
+                    nextSlot.mesh.visible = true;
+                    nextSlot.mesh.scale.setScalar(0.01);
+                    nextSlot.built = true;
+                    if (ai.griefTargetIdx === nextIdx) ai.griefTargetIdx = -1;
+                  } else {
+                    ai.crouchTarget = 0;
+                    ai.mode = 'to_build';
+                    ai.path = null;
+                  }
+                }
+              }
+            }
+          }
+        } else if (ai.mode === 'admire') {
+          ai.timer += aiDt;
+          aimHeadAt(cellToX(11), baseOffset + 8.5 * b, cellToZ(8), 'face', true);
+          // Classic Minecraft friendly double-crouch ("shift-bounce")
+          if ((ai.timer > 0.25 && ai.timer < 0.45) || (ai.timer > 0.60 && ai.timer < 0.80)) {
+            ai.crouchTarget = 1;
+          } else {
+            ai.crouchTarget = 0;
+          }
+          if (ai.timer > 0.95 && ai.timer < 1.05 && ai.vy === 0) {
+            ai.vy = 2.15;
+          }
+          if (ai.timer >= 2.2) {
+            ai.crouchTarget = 0;
+            ai.mode = 'post_build_roam';
+            ai.patrolIdx = 0;
+            ai.path = null;
+            ai.timer = 0;
+            ai.actionCd = 1.2 + Math.random() * 1.4;
+          }
+        } else if (ai.mode === 'post_build_roam') {
+          if (countUnbuilt() > 0) {
+            ai.crouchTarget = 0;
+            routeNextBuildStep();
+          } else {
+            const [tgx, tgz] = patrolSpots[ai.patrolIdx];
+            if (!ai.path) {
+              ai.path = findPathToCell(xToCell(ai.x), zToCell(ai.z), tgx, tgz, ai.x, ai.z, true);
+              ai.pathIdx = 0;
+              ai.stepStuckTimer = 0;
+              ai.pauseTimer = 0.78 + Math.random() * 0.14; // store relaxed walk speed
+            }
+            const rx = cellToX(tgx);
+            const rz = cellToZ(tgz);
+            const walkSpd = ai.pauseTimer > 0.5 ? ai.pauseTimer : 0.84;
+            const status = followPath(walkSpd, true);
+            if (status === 'moving') {
+              ai.crouchTarget = 0;
+              aimHeadAt(rx, getSurfaceY(rx, rz) + 0.25, rz, 'move', false);
+            } else {
+              ai.timer += aiDt;
+              if (ai.lookLandmarkIdx < lookLandmarks.length) {
+                const lm = lookLandmarks[ai.lookLandmarkIdx];
+                aimHeadAt(lm[0], lm[1], lm[2], 'deadzone', true);
+              } else {
+                // Brief glance toward the viewer/camera
+                aimHeadAt(ai.x + 1.2, ai.y + 0.55, ai.z + 2.4, 'deadzone', false);
+              }
+              if (ai.timer > 0.35 && ai.timer < 0.75 && ai.patrolIdx % 3 === 1) {
+                ai.crouchTarget = 1;
+              } else {
+                ai.crouchTarget = 0;
+              }
+              if (ai.timer >= ai.actionCd || status === 'no_path') {
+                ai.crouchTarget = 0;
+                ai.timer = 0;
+                ai.actionCd = 1.2 + Math.random() * 1.4;
+                ai.path = null;
+                if (countGrownTrees() >= 4 && Math.random() < 0.3) {
+                  ai.treeIdx = findNearestGrownTreeIdx();
+                  ai.mode = 'to_tree';
+                } else {
+                  ai.patrolIdx = (ai.patrolIdx + 1) % patrolSpots.length;
+                }
+              }
+            }
+          }
+        }
+
+        // Apply exponential inertia damping when not actively following a path
+        if (!didMovePath && playerRig.visible) {
+          const damp = Math.exp(-12 * aiDt);
+          ai.vx *= damp;
+          ai.vz *= damp;
+          if (Math.hypot(ai.vx, ai.vz) > 0.002) {
+            tryMoveHorizontal(ai.vx * aiDt, ai.vz * aiDt);
+          } else {
+            ai.vx = 0;
+            ai.vz = 0;
+          }
+        }
+
+        // Smooth crouch transition
+        ai.crouch += (ai.crouchTarget - ai.crouch) * Math.min(1, aiDt * 14);
+
+        // Derive natural walk limbs & idle breathing from actual horizontal velocity
+        const horizSpeed = Math.hypot(ai.vx, ai.vz);
+        if (horizSpeed > 0.04) {
+          ai.walkCycle += ((horizSpeed * aiDt) / b) * 2.85;
+          const speedWeight = Math.min(1, horizSpeed / 0.85);
+          legSwing = Math.sin(ai.walkCycle) * 0.58 * speedWeight;
+          rightArmSwing = legSwing * 0.85;
+          leftArmSwing = -legSwing * 0.85;
+          walkY = Math.abs(Math.cos(ai.walkCycle)) * 0.012 * speedWeight;
+        } else {
+          const breathe = Math.sin(idleTime * 2.1) * 0.035;
+          rightArmSwing = breathe;
+          leftArmSwing = -breathe;
+        }
+
+        const showHeldBlock = ai.mode === 'to_build' || ai.mode === 'building';
+        const showPickaxe = !showHeldBlock && (ai.mode === 'to_cave' || ai.mode === 'exit_cave');
+        axeGroup.visible = !showHeldBlock && !showPickaxe;
+        pickaxeGroup.visible = showPickaxe;
+        heldBlock.visible = showHeldBlock;
+      }
+
+      playerRig.position.set(ai.x, ai.y, ai.z);
+      playerRig.rotation.y = ai.yaw;
+
+      computeAgentNodes(
+        legSwing,
+        rightArmSwing,
+        leftArmSwing,
+        walkY,
+        ai.crouch,
+        ai.swingAnim,
+        _targetNodes
+      );
 
       if (!rag.active) {
         for (let i = 0; i < nodes.length; i++) {
@@ -230,13 +2772,16 @@ function buildNeuroCraftPlayer() {
       const dt = Math.min(0.025, Math.max(0.008, idleTime - rag.lastTime));
       rag.lastTime = idleTime;
 
-      const physicsDur = 2.3;
-      const returnDur = 0.85;
+      const physicsDur = 2.15;
+      const returnDur = 0.72;
 
       if (rag.phase === 'physics') {
-        const gravStep = -14.5 * dt * dt;
+        const gravStep = -9.5 * dt * dt;
+        const cosYaw = Math.cos(ai.yaw);
+        const sinYaw = Math.sin(ai.yaw);
+        const boundX = (halfX - 0.35) * b;
+        const boundZ = (halfZ - 0.35) * b;
 
-        // 1. Verlet integration per particle
         for (let i = 0; i < nodes.length; i++) {
           const n = nodes[i];
           const vx = (n.pos.x - n.prev.x) * 0.985;
@@ -248,12 +2793,11 @@ function buildNeuroCraftPlayer() {
           n.pos.z += vz;
         }
 
-        // 2. Iterative bone distance constraints + per-node floor collision
         for (let iter = 0; iter < 6; iter++) {
           for (let c = 0; c < constraints.length; c++) {
-            const { a, b, len } = constraints[c];
+            const { a, b: bIdx, len } = constraints[c];
             const na = nodes[a].pos;
-            const nb = nodes[b].pos;
+            const nb = nodes[bIdx].pos;
             _diff.subVectors(nb, na);
             const d = _diff.length() || 0.0001;
             const corr = ((d - len) / d) * 0.5;
@@ -261,7 +2805,6 @@ function buildNeuroCraftPlayer() {
             nb.addScaledVector(_diff, -corr);
           }
 
-          // Keep head from folding inside torso
           _mid.addVectors(nodes[0].pos, nodes[1].pos).multiplyScalar(0.5);
           _diff.subVectors(nodes[4].pos, _mid);
           const hd = _diff.length() || 0.0001;
@@ -269,14 +2812,27 @@ function buildNeuroCraftPlayer() {
             nodes[4].pos.addScaledVector(_diff, (minHeadHipDist - hd) / hd);
           }
 
-          // Independent floor collision + friction per joint
           for (let i = 0; i < nodes.length; i++) {
             const n = nodes[i];
-            if (n.pos.y < n.radius) {
-              n.pos.y = n.radius;
-              // Floor friction dampens horizontal slide
-              n.prev.x = n.pos.x - (n.pos.x - n.prev.x) * 0.82;
-              n.prev.z = n.pos.z - (n.pos.z - n.prev.z) * 0.82;
+            let wx = ai.x + n.pos.x * cosYaw + n.pos.z * sinYaw;
+            let wz = ai.z - n.pos.x * sinYaw + n.pos.z * cosYaw;
+
+            if (wx < -boundX || wx > boundX || wz < -boundZ || wz > boundZ) {
+              const cwx = Math.max(-boundX, Math.min(boundX, wx));
+              const cwz = Math.max(-boundZ, Math.min(boundZ, wz));
+              const dwx = cwx - ai.x;
+              const dwz = cwz - ai.z;
+              n.pos.x = dwx * cosYaw - dwz * sinYaw;
+              n.pos.z = dwx * sinYaw + dwz * cosYaw;
+              wx = cwx;
+              wz = cwz;
+            }
+
+            const localFloorY = getSurfaceY(wx, wz) - ai.y + n.radius;
+            if (n.pos.y < localFloorY) {
+              n.pos.y = localFloorY;
+              n.prev.x = n.pos.x - (n.pos.x - n.prev.x) * 0.8;
+              n.prev.z = n.pos.z - (n.pos.z - n.prev.z) * 0.8;
             }
           }
         }
@@ -285,6 +2841,45 @@ function buildNeuroCraftPlayer() {
 
         if (elapsed >= physicsDur) {
           rag.phase = 'return';
+          const hipLocalX = (nodes[0].pos.x + nodes[1].pos.x) * 0.5;
+          const hipLocalZ = (nodes[0].pos.z + nodes[1].pos.z) * 0.5;
+          const hipWX = ai.x + hipLocalX * cosYaw + hipLocalZ * sinYaw;
+          const hipWZ = ai.z - hipLocalX * sinYaw + hipLocalZ * cosYaw;
+          const hgx = xToCell(hipWX);
+          const hgz = zToCell(hipWZ);
+
+          let landX = ai.x;
+          let landZ = ai.z;
+          if (waterSet.has(`${hgx},${hgz}`)) {
+            spawnParticles(hipWX, getSurfaceY(hipWX, hipWZ) + 0.08, hipWZ, 0x5ec4f5, 10, 1.25, 0.55);
+            const shore = nearestWalkableCell(hgx, hgz);
+            landX = cellToX(shore.gx);
+            landZ = cellToZ(shore.gz);
+          } else if (!isCellBlocked(hgx, hgz)) {
+            landX = hipWX;
+            landZ = hipWZ;
+          }
+
+          const dxW = landX - ai.x;
+          const dzW = landZ - ai.z;
+          const newFloorY = getSurfaceY(landX, landZ);
+          const dyW = newFloorY - ai.y;
+          const shiftLocalX = dxW * cosYaw - dzW * sinYaw;
+          const shiftLocalZ = dxW * sinYaw + dzW * cosYaw;
+          ai.x = landX;
+          ai.z = landZ;
+          ai.y = newFloorY;
+          ai.vy = 0;
+          ai.path = null;
+          playerRig.position.set(ai.x, ai.y, ai.z);
+          for (let i = 0; i < nodes.length; i++) {
+            nodes[i].pos.x -= shiftLocalX;
+            nodes[i].pos.y -= dyW;
+            nodes[i].pos.z -= shiftLocalZ;
+          }
+
+          ai.headYaw = 0;
+          ai.headPitch = 0;
           for (let i = 0; i < nodes.length; i++) {
             _returnStart[i].copy(nodes[i].pos);
           }
@@ -697,270 +3292,210 @@ function buildVHDECore() {
 }
 
 /**
- * Voxel Destruction: Seamless heroic voxel statue (one leg on a boulder, hammer raised overhead).
- * Clicking shatters the seamless sculpture into exploding, tumbling voxels that slow to a stop over 10s.
+ * Voxel Destruction: Rodin's "The Thinker" surface-voxel sculpture rendered via a single InstancedMesh.
+ * Clicking any intact voxel blasts that local chunk outward from the impact point.
  */
-function buildVoxelExplosion() {
+function buildVoxelExplosion(isMobile) {
   const root = new THREE.Group();
-  const silver = silverMat(0.18, 0.95, 0xdce3ee);
+  const silver = silverMat(0.28, 0.88, 0xffffff);
 
-  const v = 0.125; // Voxel grid unit; flush 1.0*v cubes form a seamless sculpture
-  const layout = [];
+  const resolution = isMobile ? 32 : 48;
+  const { v, count, layout } = getThinkerVoxelLayout(resolution, 2.6);
 
-  const addV = (gx, gy, gz, ox = 0, oz = 0) => {
-    layout.push({ x: gx * v + ox, y: (gy + 0.5) * v, z: gz * v + oz });
-  };
+  const cubeGeo = new THREE.BoxGeometry(v, v, v);
+  const instancedMesh = new THREE.InstancedMesh(cubeGeo, silver, count);
+  instancedMesh.castShadow = true;
+  instancedMesh.receiveShadow = true;
+  instancedMesh.frustumCulled = false;
+  root.add(instancedMesh);
 
-  // --- CHARACTER 1: Hammer Hero (left, foot on boulder, hammer raised) ---
-  const hOx = -0.78;
-  const hOz = 0.1;
+  const restX = new Float32Array(count);
+  const restY = new Float32Array(count);
+  const restZ = new Float32Array(count);
+  const posX = new Float32Array(count);
+  const posY = new Float32Array(count);
+  const posZ = new Float32Array(count);
+  const velX = new Float32Array(count);
+  const velY = new Float32Array(count);
+  const velZ = new Float32Array(count);
+  const rotX = new Float32Array(count);
+  const rotY = new Float32Array(count);
+  const rotZ = new Float32Array(count);
+  const vRotX = new Float32Array(count);
+  const vRotY = new Float32Array(count);
+  const vRotZ = new Float32Array(count);
+  const exploded = new Uint8Array(count);
+  const settled = new Uint8Array(count);
+  const floorY = v * 0.5;
+  let lastPoseTime = 0;
 
-  // Boulder / stone outcrop
-  for (let x = -4; x <= -1; x++) {
-    for (let z = 0; z <= 2; z++) {
-      addV(x, 0, z, hOx, hOz);
-      if (x >= -3 && x <= -1 && z >= 0 && z <= 1) addV(x, 1, z, hOx, hOz);
-    }
+  const dummy = new THREE.Object3D();
+  const tint = new THREE.Color();
+  for (let i = 0; i < count; i++) {
+    const p = layout[i];
+    restX[i] = p.x;
+    restY[i] = p.y;
+    restZ[i] = p.z;
+    posX[i] = p.x;
+    posY[i] = p.y;
+    posZ[i] = p.z;
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    instancedMesh.setMatrixAt(i, dummy.matrix);
+
+    // Subtle height + radial AO shading so crevices & silhouette pop clearly
+    const heightShade = 0.62 + Math.min(1, p.y / 2.6) * 0.32;
+    const radialDist = Math.hypot(p.x, p.z);
+    const ao = Math.min(1, 0.72 + radialDist * 0.35);
+    const lum = Math.min(0.95, heightShade * ao);
+    tint.setRGB(lum * 0.94, lum * 0.96, lum);
+    instancedMesh.setColorAt(i, tint);
   }
-  addV(-2, 2, 1, hOx, hOz);
-  addV(-3, 2, 1, hOx, hOz);
+  instancedMesh.instanceMatrix.needsUpdate = true;
+  if (instancedMesh.instanceColor) instancedMesh.instanceColor.needsUpdate = true;
 
-  // Right leg braced back
-  addV(2, 0, -2, hOx, hOz);
-  addV(2, 1, -2, hOx, hOz);
-  addV(1, 2, -1, hOx, hOz);
-  addV(1, 3, -1, hOx, hOz);
-  addV(1, 4, 0, hOx, hOz);
-  addV(1, 5, 0, hOx, hOz);
-
-  // Left leg planted high on rock
-  addV(-2, 3, 1, hOx, hOz);
-  addV(-2, 4, 1, hOx, hOz);
-  addV(-1, 5, 1, hOx, hOz);
-  addV(-1, 6, 0, hOx, hOz);
-
-  // Torso + shoulders
-  for (let x = -1; x <= 1; x++) {
-    addV(x, 6, 0, hOx, hOz);
-    addV(x, 7, 0, hOx, hOz);
-    addV(x, 7, 1, hOx, hOz);
-    addV(x, 8, 0, hOx, hOz);
-    addV(x, 8, 1, hOx, hOz);
-    addV(x, 9, 1, hOx, hOz);
-    addV(x, 10, 1, hOx, hOz);
-  }
-  addV(-2, 10, 1, hOx, hOz);
-  addV(2, 10, 1, hOx, hOz);
-
-  // Head
-  for (let x = -1; x <= 0; x++) {
-    for (let y = 11; y <= 12; y++) {
-      addV(x, y, 1, hOx, hOz);
-      addV(x, y, 2, hOx, hOz);
-    }
-  }
-
-  // Left arm swept back
-  addV(-3, 10, 0, hOx, hOz);
-  addV(-4, 9, -1, hOx, hOz);
-  addV(-5, 9, -1, hOx, hOz);
-
-  // Right arm + raised war-hammer
-  addV(2, 11, 1, hOx, hOz);
-  addV(3, 12, 1, hOx, hOz);
-  addV(3, 13, 1, hOx, hOz);
-  addV(3, 14, 1, hOx, hOz);
-  addV(3, 15, 1, hOx, hOz);
-  addV(3, 16, 1, hOx, hOz);
-  for (let hx = 1; hx <= 5; hx++) {
-    for (let hz = 0; hz <= 2; hz++) {
-      addV(hx, 17, hz, hOx, hOz);
-      addV(hx, 18, hz, hOx, hOz);
-    }
-  }
-
-  // --- CHARACTER 2: Dynamite Pitcher (right, solid proportions matching Hammer Hero) ---
-  const dOx = 0.88;
-  const dOz = -0.15;
-
-  // Low stepped stone / crate at front foot for grounded weight
-  for (let x = -2; x <= 0; x++) {
-    for (let z = 1; z <= 3; z++) {
-      addV(x, 0, z, dOx, dOz);
-    }
-  }
-
-  // Front left leg braced forward onto the stone
-  addV(-1, 1, 2, dOx, dOz);
-  addV(-1, 2, 2, dOx, dOz);
-  addV(-1, 3, 1, dOx, dOz);
-  addV(-1, 4, 1, dOx, dOz);
-  addV(-1, 5, 0, dOx, dOz);
-
-  // Rear right leg planted solidly back
-  addV(2, 0, -2, dOx, dOz);
-  addV(2, 1, -2, dOx, dOz);
-  addV(2, 2, -1, dOx, dOz);
-  addV(1, 3, -1, dOx, dOz);
-  addV(1, 4, 0, dOx, dOz);
-  addV(1, 5, 0, dOx, dOz);
-
-  // Solid, cohesive torso (matching Hammer Hero's 3-wide x 5-high build)
-  for (let x = -1; x <= 1; x++) {
-    addV(x, 6, 0, dOx, dOz);
-    addV(x, 7, 0, dOx, dOz);
-    addV(x, 7, 1, dOx, dOz);
-    addV(x, 8, 0, dOx, dOz);
-    addV(x, 8, 1, dOx, dOz);
-    addV(x, 9, 1, dOx, dOz);
-    addV(x, 10, 1, dOx, dOz);
-  }
-  addV(-2, 10, 1, dOx, dOz);
-  addV(2, 10, 1, dOx, dOz);
-
-  // Head (2x2x2)
-  for (let x = -1; x <= 0; x++) {
-    for (let y = 11; y <= 12; y++) {
-      addV(x, y, 1, dOx, dOz);
-      addV(x, y, 2, dOx, dOz);
-    }
-  }
-
-  // Left arm pointing/aiming forward
-  addV(-3, 10, 2, dOx, dOz);
-  addV(-4, 10, 3, dOx, dOz);
-  addV(-5, 11, 3, dOx, dOz);
-
-  // Right arm cocked back & up in a clean throwing windup
-  addV(3, 10, 0, dOx, dOz);
-  addV(4, 11, -1, dOx, dOz);
-  addV(4, 12, -1, dOx, dOz);
-
-  // Chunky dynamite stick + fuse held in the throwing hand
-  addV(4, 13, -1, dOx, dOz);
-  addV(5, 13, -1, dOx, dOz);
-  addV(4, 14, -1, dOx, dOz);
-  addV(5, 14, -1, dOx, dOz);
-  addV(5, 15, -1, dOx, dOz);
-
-  const cubes = [];
-  const interactiveMeshes = [];
-  const center = new THREE.Vector3(0, 1.25, 0.1);
-  const cubeGeo = new THREE.BoxGeometry(v, v, v); // Exact flush size -> seamless build!
-
-  layout.forEach((item, i) => {
-    const mesh = new THREE.Mesh(cubeGeo, silver);
-    const restPos = new THREE.Vector3(item.x, item.y, item.z);
-
-    // Outward explosion direction biased slightly toward the camera (+Z) for dramatic 3D depth
-    const dir = restPos.clone().sub(center);
-    if (dir.lengthSq() < 0.001) dir.set(0, 1, 0);
-    dir.x += Math.sin(i * 1.7) * 0.38;
-    dir.y += Math.cos(i * 2.3) * 0.28 + 0.18;
-    dir.z += Math.sin(i * 3.1) * 0.55 + (i % 3 === 0 ? 0.55 : 0.15);
-    dir.normalize();
-
-    const maxRadius = 0.55 + ((i * 19) % 10) * 0.13;
-    mesh.position.copy(restPos);
-    mesh.castShadow = true;
-    mesh.userData = { cubeIndex: i };
-    root.add(mesh);
-
-    cubes.push({
-      mesh,
-      restPos,
-      dir,
-      maxRadius,
-      seed: i,
-      exploded: false,
-      explodeStartTime: 0,
-      draggedOffset: new THREE.Vector3(),
-      isDragged: false,
-    });
-    interactiveMeshes.push(mesh);
-  });
-
-  const _tmpPos = new THREE.Vector3();
+  let anyExploded = false;
+  let dirtyMatrices = false;
 
   return {
     root,
-    cubes,
-    interactiveMeshes,
+    instancedMesh,
+    isCubeExploded: (idx) => idx !== undefined && exploded[idx] === 1,
     triggerChunkExplosion: (hitLocalPos, now) => {
-      const blastRadius = 0.72;
-      let anyTriggered = false;
-      cubes.forEach((c) => {
-        if (c.exploded) return;
-        const d = c.restPos.distanceTo(hitLocalPos);
-        if (d <= blastRadius) {
-          c.exploded = true;
-          c.explodeStartTime = now;
-          // Radial direction from the exact impact point + slight upward/camera bias
-          c.dir.subVectors(c.restPos, hitLocalPos);
-          if (c.dir.lengthSq() < 0.0005) {
-            c.dir.set(Math.sin(c.seed * 1.7), 0.6, 0.8);
+      const blastRadius = 0.28;
+      const hx = hitLocalPos.x;
+      const hy = hitLocalPos.y;
+      const hz = hitLocalPos.z;
+      let triggered = false;
+      if (!anyExploded) lastPoseTime = now;
+
+      for (let i = 0; i < count; i++) {
+        if (exploded[i]) continue;
+        const dx = restX[i] - hx;
+        const dy = restY[i] - hy;
+        const dz = restZ[i] - hz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq <= blastRadius * blastRadius) {
+          const d = Math.sqrt(dSq);
+          exploded[i] = 1;
+          settled[i] = 0;
+          posX[i] = restX[i];
+          posY[i] = restY[i];
+          posZ[i] = restZ[i];
+          rotX[i] = 0;
+          rotY[i] = 0;
+          rotZ[i] = 0;
+
+          let vx = dx;
+          let vy = dy;
+          let vz = dz;
+          if (dSq < 0.0005) {
+            vx = Math.sin(i * 1.7);
+            vy = 0.6;
+            vz = 0.8;
           }
-          c.dir.x += Math.sin(c.seed * 1.7) * 0.25;
-          c.dir.y += Math.cos(c.seed * 2.3) * 0.18 + 0.16;
-          c.dir.z += Math.sin(c.seed * 3.1) * 0.35 + (c.seed % 3 === 0 ? 0.45 : 0.15);
-          c.dir.normalize();
-          c.maxRadius = 0.55 + (1 - d / blastRadius) * 0.65 + ((c.seed * 13) % 7) * 0.07;
-          anyTriggered = true;
+          vx += Math.sin(i * 1.7) * 0.25;
+          vy += Math.cos(i * 2.3) * 0.18 + 0.32;
+          vz += Math.sin(i * 3.1) * 0.35 + (i % 3 === 0 ? 0.45 : 0.16);
+          const len = Math.hypot(vx, vy, vz) || 1;
+          const speed = 1.7 + (1 - d / blastRadius) * 2.1 + ((i * 13) % 7) * 0.18;
+
+          velX[i] = (vx / len) * speed;
+          velY[i] = (vy / len) * speed + 1.1;
+          velZ[i] = (vz / len) * speed;
+          vRotX[i] = Math.sin(i * 1.7) * 5.2;
+          vRotY[i] = Math.cos(i * 2.3) * 5.8;
+          vRotZ[i] = Math.sin(i * 3.1) * 4.6;
+          triggered = true;
         }
-      });
-      return anyTriggered;
-    },
-    getExplodePos: (c, now, out) => {
-      if (!c.exploded) return out.copy(c.restPos);
-      const elapsed = Math.max(0, now - c.explodeStartTime);
-      const settleProgress = Math.min(1, elapsed / 10);
-      const easeOut = 1 - Math.pow(1 - settleProgress, 3);
-      const blast = Math.min(1, elapsed / 0.95);
-      const blastEase = 1 - Math.pow(1 - blast, 3);
-      const dist = c.maxRadius * (0.45 * blastEase + 0.85 * easeOut);
-      out.copy(c.restPos).addScaledVector(c.dir, dist);
-      if (out.y < v * 0.5) out.y = v * 0.5;
-      return out;
+      }
+
+      if (triggered) {
+        anyExploded = true;
+        dirtyMatrices = true;
+      }
+      return triggered;
     },
     resetOffsets: () => {
-      cubes.forEach((c) => {
-        c.exploded = false;
-        c.explodeStartTime = 0;
-        c.draggedOffset.set(0, 0, 0);
-        c.isDragged = false;
-      });
+      if (!anyExploded) return;
+      anyExploded = false;
+      dirtyMatrices = false;
+      exploded.fill(0);
+      settled.fill(0);
+      dummy.scale.setScalar(1);
+      for (let i = 0; i < count; i++) {
+        posX[i] = restX[i];
+        posY[i] = restY[i];
+        posZ[i] = restZ[i];
+        rotX[i] = 0;
+        rotY[i] = 0;
+        rotZ[i] = 0;
+        dummy.position.set(restX[i], restY[i], restZ[i]);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        instancedMesh.setMatrixAt(i, dummy.matrix);
+      }
+      instancedMesh.instanceMatrix.needsUpdate = true;
     },
     setPose: (phase, idleTime) => {
-      root.rotation.y = -0.4 + phase * 0.35;
+      root.rotation.y = -1.25 + phase * 0.3;
+      const dt = Math.min(0.033, Math.max(0.001, idleTime - lastPoseTime));
+      lastPoseTime = idleTime;
+      if (!anyExploded) return;
 
-      cubes.forEach((c) => {
-        const { mesh, restPos, dir, maxRadius, seed, exploded, explodeStartTime, draggedOffset, isDragged } = c;
-        if (isDragged) return;
+      let stillAnimating = false;
+      const gravity = 8.5;
 
-        if (!exploded) {
-          mesh.position.copy(restPos).add(draggedOffset);
-          mesh.rotation.set(0, 0, 0);
-          return;
+      for (let i = 0; i < count; i++) {
+        if (!exploded[i] || settled[i]) continue;
+
+        velY[i] -= gravity * dt;
+        posX[i] += velX[i] * dt;
+        posY[i] += velY[i] * dt;
+        posZ[i] += velZ[i] * dt;
+
+        rotX[i] += vRotX[i] * dt;
+        rotY[i] += vRotY[i] * dt;
+        rotZ[i] += vRotZ[i] * dt;
+
+        if (posY[i] <= floorY) {
+          posY[i] = floorY;
+          if (velY[i] < -0.45) {
+            velY[i] = -velY[i] * 0.36;
+            velX[i] *= 0.78;
+            velZ[i] *= 0.78;
+            vRotX[i] *= 0.7;
+            vRotY[i] *= 0.7;
+            vRotZ[i] *= 0.7;
+          } else {
+            velY[i] = 0;
+            velX[i] *= 0.88;
+            velZ[i] *= 0.88;
+            vRotX[i] *= 0.84;
+            vRotY[i] *= 0.84;
+            vRotZ[i] *= 0.84;
+            if (Math.hypot(velX[i], velZ[i]) < 0.06 && Math.abs(vRotX[i]) < 0.15) {
+              settled[i] = 1;
+            }
+          }
         }
 
-        const elapsed = Math.max(0, idleTime - explodeStartTime);
-        const settleProgress = Math.min(1, elapsed / 10);
-        const easeOut = 1 - Math.pow(1 - settleProgress, 3);
-        const blast = Math.min(1, elapsed / 0.95);
-        const blastEase = 1 - Math.pow(1 - blast, 3);
-        const travelFactor = 0.45 * blastEase + 0.85 * easeOut;
+        if (!settled[i]) stillAnimating = true;
 
-        mesh.position
-          .copy(restPos)
-          .addScaledVector(dir, maxRadius * travelFactor);
-        if (mesh.position.y < v * 0.5) mesh.position.y = v * 0.5;
-        mesh.position.add(draggedOffset);
-        mesh.rotation.set(
-          Math.sin(seed * 1.7) * 1.3 * travelFactor,
-          Math.cos(seed * 2.3) * 1.5 * travelFactor,
-          Math.sin(seed * 3.1) * 1.1 * travelFactor
-        );
-      });
+        dummy.scale.setScalar(1);
+        dummy.position.set(posX[i], posY[i], posZ[i]);
+        dummy.rotation.set(rotX[i], rotY[i], rotZ[i]);
+        dummy.updateMatrix();
+        instancedMesh.setMatrixAt(i, dummy.matrix);
+        dirtyMatrices = true;
+      }
+
+      if (dirtyMatrices || stillAnimating) {
+        instancedMesh.instanceMatrix.needsUpdate = true;
+        dirtyMatrices = stillAnimating;
+      }
     },
   };
 }
@@ -1763,6 +4298,8 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
     spotLight.position.set(0, 8.0, 3.4);
     spotLight.castShadow = true;
     spotLight.shadow.mapSize.set(512, 512);
+    spotLight.shadow.bias = -0.0005;
+    spotLight.shadow.normalBias = 0.025;
     scene.add(spotLight, spotLight.target);
 
     const rimLight = new THREE.DirectionalLight(0x9fb8db, 1.75);
@@ -1773,7 +4310,7 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
     const statues = [
       buildNeuroCraftPlayer(),
       buildVHDECore(),
-      buildVoxelExplosion(),
+      buildVoxelExplosion(isMobile),
       buildLoopZooRing(),
     ];
     statues.forEach((s) => scene.add(s.root));
@@ -1834,9 +4371,9 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
         const targetX = isMobile ? 0 : slot.targetX;
         const x = targetX + slideOffset * (slot.enterFrom - targetX) * -1;
         statue.root.position.x = x;
-        statue.root.position.y = isMobile && i === 3 ? 0.85 : 0;
+        statue.root.position.y = isMobile ? (i === 3 ? 0.85 : i === 0 ? 0.45 : 0) : 0;
         statue.root.position.z = -Math.abs(slideOffset) * 1.8;
-        statue.root.scale.setScalar(isMobile && i === 3 ? 0.78 : 1);
+        statue.root.scale.setScalar(isMobile ? (i === 3 ? 0.78 : i === 0 ? 0.68 : 1) : 1);
 
         // Animate on entry (-1 -> 0), then continue with slow-motion idle
         const entryPhase = Math.max(-1, Math.min(0, norm * 1.35));
@@ -1867,7 +4404,8 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       spotLight.target.position.x = spotLight.position.x;
       spotLight.target.position.y = 1.0;
       spotLight.target.position.z += (targetZ - spotLight.target.position.z) * 0.16;
-      spotLight.intensity = 18 + activeWeight * 82;
+      const spotMax = bestIdx === 0 ? 48 : 82;
+      spotLight.intensity = (bestIdx === 0 ? 14 : 18) + activeWeight * spotMax;
 
       renderer.render(scene, camera);
 
@@ -1896,15 +4434,41 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       updatePointerNdc(e);
 
       if (activeStatueIdx === 0) {
-        // NeuroCraft: raycast hit location on the player model for directional ragdoll
+        // NeuroCraft: player limbs -> forgiving proxy -> cabin blocks (break) -> terrain (drop TNT)
         raycaster.setFromCamera(pointerNdc, camera);
-        const hits = raycaster.intersectObject(statues[0].root, true);
-        if (hits.length > 0) {
-          const hit = hits[0];
-          const part = hit.object.userData?.part || 'torso';
-          worldPos.copy(hit.point);
+        if (statues[0].playerRig.visible) {
+          const limbHits = raycaster.intersectObjects(statues[0].playerParts, true);
+          if (limbHits.length > 0) {
+            const hit = limbHits[0];
+            const part = hit.object.userData?.part || 'torso';
+            worldPos.copy(hit.point);
+            statues[0].playerRig.worldToLocal(worldPos);
+            statues[0].triggerRagdoll(now, part, worldPos.x);
+            scheduleRender();
+            return;
+          }
+          const proxyHits = raycaster.intersectObjects(statues[0].playerProxy, false);
+          if (proxyHits.length > 0) {
+            worldPos.copy(proxyHits[0].point);
+            statues[0].playerRig.worldToLocal(worldPos);
+            statues[0].triggerRagdoll(now, 'torso', worldPos.x);
+            scheduleRender();
+            return;
+          }
+        }
+        const cabinHits = raycaster
+          .intersectObjects(statues[0].cabinMeshes, false)
+          .filter((h) => h.object.visible);
+        if (cabinHits.length > 0) {
+          statues[0].breakCabinBlock(cabinHits[0].object, now);
+          scheduleRender();
+          return;
+        }
+        const terrainHits = raycaster.intersectObjects(statues[0].terrainMeshes, false);
+        if (terrainHits.length > 0) {
+          worldPos.copy(terrainHits[0].point);
           statues[0].root.worldToLocal(worldPos);
-          statues[0].triggerRagdoll(now, part, worldPos.x);
+          statues[0].dropTNT(worldPos, now);
           scheduleRender();
         }
       } else if (activeStatueIdx === 1) {
@@ -1916,19 +4480,14 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
           scheduleRender();
         }
       } else if (activeStatueIdx === 2) {
-        // Voxel Destruction: clicking any intact voxel explodes that local chunk
+        // Voxel Destruction: clicking any intact voxel on The Thinker explodes that local chunk
         raycaster.setFromCamera(pointerNdc, camera);
-        const hits = raycaster.intersectObjects(statues[2].interactiveMeshes, false);
-        if (hits.length > 0) {
-          const hitMesh = hits[0].object;
-          const idx = hitMesh.userData.cubeIndex;
-          const hitCube = statues[2].cubes[idx];
-          if (!hitCube.exploded) {
-            worldPos.copy(hits[0].point);
-            statues[2].root.worldToLocal(worldPos);
-            statues[2].triggerChunkExplosion(worldPos, now);
-            scheduleRender();
-          }
+        const hits = raycaster.intersectObject(statues[2].instancedMesh, false);
+        if (hits.length > 0 && !statues[2].isCubeExploded(hits[0].instanceId)) {
+          worldPos.copy(hits[0].point);
+          statues[2].root.worldToLocal(worldPos);
+          statues[2].triggerChunkExplosion(worldPos, now);
+          scheduleRender();
         }
       } else if (activeStatueIdx === 3) {
         // LoopZoo: start drawing a bright white path on the floor
@@ -1938,7 +4497,6 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
           hits.length > 0 && hits[0].object.userData?.animalIndex !== undefined
             ? hits[0].object.userData.animalIndex
             : -1;
-        floorPlane.constant = isMobile ? -0.85 : 0;
         floorPlane.constant = isMobile ? -0.85 : 0;
         if (raycaster.ray.intersectPlane(floorPlane, dragHitPoint)) {
           statues[3].root.worldToLocal(dragHitPoint);
