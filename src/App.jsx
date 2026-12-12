@@ -93,6 +93,7 @@ function getSceneMetrics(progress, center, halfWindow = 0.105) {
 
 function App() {
   const [scrollProgress, setScrollProgress] = useState(0);
+  const [neuroZoomFade, setNeuroZoomFade] = useState(0);
   const [loopZooAnimals, setLoopZooAnimals] = useState([]);
   const [zooInput, setZooInput] = useState('');
   const [zooFeedback, setZooFeedback] = useState('');
@@ -304,7 +305,11 @@ function App() {
           <div key={stop} className="snap-stop" aria-hidden="true" />
         ))}
         <div className="stage-viewport">
-          <StageCanvas scrollProgress={scrollProgress} loopZooAnimals={loopZooAnimals} />
+          <StageCanvas
+            scrollProgress={scrollProgress}
+            loopZooAnimals={loopZooAnimals}
+            onNeuroZoomChange={setNeuroZoomFade}
+          />
 
           {/* Scene 0: Hero */}
           <div
@@ -354,15 +359,18 @@ function App() {
             const { opacity, norm } = getSceneMetrics(scrollProgress, proj.center);
             const slideSign = proj.side === 'left' ? -1 : 1;
             const translateX = norm * slideSign * -60;
+            const zoomFade = proj.id === 'neurocraft' ? neuroZoomFade : 0;
+            const cardOpacity = opacity * (1 - zoomFade);
+            const cardTranslateX = translateX - zoomFade * 90;
 
             return (
               <div
                 key={proj.id}
                 className={`stage-overlay stage-project stage-project--${proj.side}`}
                 style={{
-                  opacity,
-                  transform: `translateX(${translateX}px)`,
-                  pointerEvents: opacity > 0.25 ? 'auto' : 'none',
+                  opacity: cardOpacity,
+                  transform: `translateX(${cardTranslateX}px)`,
+                  pointerEvents: cardOpacity > 0.25 ? 'auto' : 'none',
                 }}
               >
                 <span className="project-date">{proj.date}</span>

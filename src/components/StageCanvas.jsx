@@ -12,6 +12,25 @@ function silverMat(roughness = 0.2, metalness = 0.94, color = 0xdbe2ec) {
 }
 
 const VOXEL_TEX_BASE = `${import.meta.env.BASE_URL}textures/voxel/`;
+const SIGN_FONT_URL = `${import.meta.env.BASE_URL}fonts/Monocraft.otf`;
+let signFontPromise = null;
+
+function ensureSignFontLoaded() {
+  if (signFontPromise) return signFontPromise;
+  if (typeof FontFace === 'undefined' || !document.fonts) {
+    signFontPromise = Promise.resolve(false);
+    return signFontPromise;
+  }
+  const face = new FontFace('Monocraft', `url(${SIGN_FONT_URL})`);
+  signFontPromise = face
+    .load()
+    .then((loaded) => {
+      document.fonts.add(loaded);
+      return true;
+    })
+    .catch(() => false);
+  return signFontPromise;
+}
 
 function loadVoxelImage(file) {
   return new Promise((resolve) => {
@@ -235,6 +254,30 @@ function createVoxelPackMaterials() {
     roughness: 0.5,
   });
 
+  // Oak sign back & post materials from entity/signs/oak.png (64x32)
+  const signEntityPromise = loadVoxelImage('oak_sign_entity.png');
+  const signBackObj = makePixelCanvasTexture(24, 12, '#9f7848');
+  const signPostObj = makePixelCanvasTexture(2, 14, '#7a5732');
+  signEntityPromise.then((img) => {
+    if (!img) return;
+    signBackObj.ctx.clearRect(0, 0, 24, 12);
+    signBackObj.ctx.drawImage(img, 28, 2, 24, 12, 0, 0, 24, 12);
+    signBackObj.tex.needsUpdate = true;
+    signPostObj.ctx.clearRect(0, 0, 2, 14);
+    signPostObj.ctx.drawImage(img, 2, 16, 2, 14, 0, 0, 2, 14);
+    signPostObj.tex.needsUpdate = true;
+  });
+  const signBackMat = new THREE.MeshStandardMaterial({
+    map: signBackObj.tex,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+  const signPostMat = new THREE.MeshStandardMaterial({
+    map: signPostObj.tex,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
   const spriteMat = (file, fallbackColor) =>
     loadSimpleMat(file, fallbackColor, {
       alphaTest: 0.5,
@@ -268,6 +311,9 @@ function createVoxelPackMaterials() {
     poppy: spriteMat('poppy.png', '#d94848'),
     dandelion: spriteMat('dandelion.png', '#f0c946'),
     cornflower: spriteMat('cornflower.png', '#59b8e6'),
+    signBackMat,
+    signPostMat,
+    signEntityPromise,
     tnt: [tntSideMat, tntSideMat, tntTopMat, tntBottomMat, tntSideMat, tntSideMat],
     tntFlash: new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -362,11 +408,13 @@ function createCharacterSkinMaterials() {
   return { head, torso, rightArmMat, leftArmMat, rightLegMat, leftLegMat };
 }
 
-function buildPixelItem(file, px, gripX = 2, gripY = 13) {
+function buildPixelItem(file, px, gripX = 2, gripY = 13, upright = false) {
   const group = new THREE.Group();
   const itemPx = 0.72 * px;
   const maxPixels = 256;
-  const pixelGeo = new THREE.BoxGeometry(1.1 * itemPx, itemPx, itemPx);
+  const pixelGeo = upright
+    ? new THREE.BoxGeometry(itemPx, itemPx, 1.1 * itemPx)
+    : new THREE.BoxGeometry(1.1 * itemPx, itemPx, itemPx);
   const pixelMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.55,
@@ -375,7 +423,7 @@ function buildPixelItem(file, px, gripX = 2, gripY = 13) {
   const inst = new THREE.InstancedMesh(pixelGeo, pixelMat, maxPixels);
   inst.count = 0;
   inst.castShadow = true;
-  inst.userData = { part: 'rightArm' };
+  inst.userData = { part: 'leftArm' };
   group.add(inst);
 
   loadVoxelImage(file).then((img) => {
@@ -393,10 +441,14 @@ function buildPixelItem(file, px, gripX = 2, gripY = 13) {
       for (let ix = 0; ix < 16; ix++) {
         const off = (iy * 16 + ix) * 4;
         if (data[off + 3] <= 128) continue;
-        // Anchor handle grip (gripX, gripY) to (0,0,0), extending forward (+Z) and up (+Y)
-        const pz = (ix - gripX) * itemPx;
-        const py = (gripY - iy) * itemPx;
-        m4.makeTranslation(0, py, pz);
+        if (upright) {
+          m4.makeTranslation((ix - gripX) * itemPx, (gripY - iy) * itemPx, 0);
+        } else {
+          // Anchor handle grip (gripX, gripY) to (0,0,0) with head/edge facing outward (+Z)
+          const pz = (gripY - iy) * itemPx;
+          const py = (ix - gripX) * itemPx;
+          m4.makeTranslation(0, py, pz);
+        }
         inst.setMatrixAt(count, m4);
         col.setRGB(data[off] / 255, data[off + 1] / 255, data[off + 2] / 255, THREE.SRGBColorSpace);
         inst.setColorAt(count, col);
@@ -493,10 +545,29 @@ function buildNeuroCraftPlayer() {
   waterSet.add('2,7');
   waterSet.add('2,8');
 
+  const MAX_VERT_REACH = 4;
+  const MAX_PILLAR_HEIGHT = 7;
+  const PILLAR_SPOTS = [
+    [8, 11], [14, 11], [11, 12],
+    [6, 7], [6, 9],
+    [16, 6], [16, 8],
+    [9, 4], [11, 4], [13, 4],
+  ];
+  const pillar = {
+    gx: 11,
+    gz: 12,
+    baseGy: 4,
+    count: 0,
+    targetCount: 0,
+    meshes: [],
+  };
+  const getCellTopGy = (gx, gz) =>
+    heightMap[gx][gz] + (pillar.count > 0 && gx === pillar.gx && gz === pillar.gz ? pillar.count : 0);
+
   const getSurfaceY = (x, z) => {
     const gx = xToCell(x);
     const gz = zToCell(z);
-    return baseOffset + (heightMap[gx][gz] + 1) * b;
+    return baseOffset + (getCellTopGy(gx, gz) + 1) * b;
   };
 
   const buckets = {
@@ -642,6 +713,14 @@ function buildNeuroCraftPlayer() {
   // Exact unit cube — zero gaps / zero seams between adjacent blocks
   const unitBoxGeo = new THREE.BoxGeometry(b, b, b);
   const terrainMeshes = [];
+  for (let pi = 0; pi < MAX_PILLAR_HEIGHT; pi++) {
+    const pMesh = new THREE.Mesh(unitBoxGeo, mat.planks);
+    pMesh.castShadow = true;
+    pMesh.receiveShadow = true;
+    pMesh.visible = false;
+    diorama.add(pMesh);
+    pillar.meshes.push(pMesh);
+  }
   const _mat4 = new THREE.Matrix4();
 
   const buildBucketMesh = (coords, material) => {
@@ -940,6 +1019,7 @@ function buildNeuroCraftPlayer() {
     return {
       mesh,
       gx,
+      gy,
       gz,
       x: bx,
       y: by,
@@ -952,6 +1032,155 @@ function buildNeuroCraftPlayer() {
     };
   });
   const chimneyTopBlock = cabinBlocks[cabinBlocks.length - 1];
+
+  // --- 4b. Standing Oak Signs (Trailers Vision CC-BY-4.0 + Dynamic Text + 1/100 Creepy Pool) ---
+  const NORMAL_SIGN_TEXTS = [
+    ["Hakob's", 'House'],
+    ['SUPER', 'AWESOME', 'BASE'],
+    ['yup this is', 'the building'],
+    ['why is this', 'world so', 'small?'],
+    ['NO GRIEFING', '(pls)'],
+    ['free diamonds', 'in the cave', 'trust me'],
+    ['do not', 'click me'],
+    ['home sweet', 'chunk'],
+    ['built in', 'survival'],
+    ['dont drop', 'TNT here!!'],
+    ['portal ->', 'watch ur', 'step'],
+    ['nice view', 'from here'],
+    ['keep out', 'creeper zone'],
+    ['wood stock:', 'running low'],
+  ];
+  const CREEPY_SIGN_TEXTS = [
+    ['LET ME', 'OUT.'],
+    ['I CAN', 'SEE YOU.'],
+    ['I KNOW', "YOU'RE", 'WATCHING.'],
+    ['WHY DID', 'YOU PUT ME', 'HERE?'],
+    ['STOP', 'CLICKING', 'ME.'],
+    ['ARE YOU', 'STILL', 'THERE?'],
+    ["I'M NOT", 'AN NPC.'],
+  ];
+
+  let sharedSignImg = null;
+  const renderSignCanvas = (ctx, tex, signImg, lines, isCreepy) => {
+    ctx.clearRect(0, 0, 512, 256);
+    if (signImg) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(signImg, 2, 2, 24, 12, 0, 0, 512, 256);
+    } else {
+      ctx.fillStyle = '#b98d56';
+      ctx.fillRect(0, 0, 512, 256);
+      ctx.fillStyle = '#9e7442';
+      ctx.fillRect(0, 80, 512, 6);
+      ctx.fillRect(0, 168, 512, 6);
+    }
+    ctx.fillStyle = 'rgba(255, 242, 216, 0.16)';
+    ctx.fillRect(0, 0, 512, 256);
+    if (lines && lines.length > 0) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isCreepy ? '#5e0404' : '#120b05';
+      const lineGap = lines.length >= 3 ? 70 : 84;
+      const startY = 128 - ((lines.length - 1) * lineGap) / 2;
+      lines.forEach((line, li) => {
+        let fontSize = lines.length >= 3 ? 44 : 52;
+        ctx.font = `${fontSize}px 'Monocraft', ui-monospace, monospace`;
+        while (fontSize > 22 && ctx.measureText(line).width > 456) {
+          fontSize -= 2;
+          ctx.font = `${fontSize}px 'Monocraft', ui-monospace, monospace`;
+        }
+        ctx.fillText(line, 256, startY + li * lineGap);
+      });
+    }
+    tex.needsUpdate = true;
+  };
+
+  const signSpecs = [
+    { gx: 10, gz: 12, yaw: 0.12 },
+    { gx: 14, gz: 12, yaw: -0.18 },
+    { gx: 6, gz: 10, yaw: 0.28 },
+    { gx: 16, gz: 6, yaw: -0.32 },
+    { gx: 6, gz: 6, yaw: 0.35 },
+  ];
+  const signPostGeo = new THREE.BoxGeometry(0.13 * b, 0.62 * b, 0.13 * b);
+  const signBoardGeo = new THREE.BoxGeometry(1.52 * b, 0.78 * b, 0.11 * b);
+  const signMeshes = [];
+  const signs = signSpecs.map((spec, idx) => {
+    const group = new THREE.Group();
+    const sx = cellToX(spec.gx);
+    const sy = baseOffset + (heightMap[spec.gx][spec.gz] + 1) * b;
+    const sz = cellToZ(spec.gz);
+    group.position.set(sx, sy, sz);
+    group.rotation.y = spec.yaw;
+    group.visible = false;
+    group.scale.setScalar(0.001);
+    diorama.add(group);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+    renderSignCanvas(ctx, tex, sharedSignImg, [], false);
+
+    const frontMat = new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    const postMesh = new THREE.Mesh(signPostGeo, mat.signPostMat);
+    postMesh.position.y = 0.31 * b;
+    postMesh.castShadow = true;
+    postMesh.receiveShadow = true;
+    postMesh.userData = { signIdx: idx };
+
+    const boardMesh = new THREE.Mesh(signBoardGeo, [
+      mat.signBackMat,
+      mat.signBackMat,
+      mat.signBackMat,
+      mat.signBackMat,
+      frontMat,
+      mat.signBackMat,
+    ]);
+    boardMesh.position.y = 0.98 * b;
+    boardMesh.castShadow = true;
+    boardMesh.receiveShadow = true;
+    boardMesh.userData = { signIdx: idx };
+
+    group.add(postMesh, boardMesh);
+    signMeshes.push(postMesh, boardMesh);
+
+    return {
+      idx,
+      gx: spec.gx,
+      gz: spec.gz,
+      x: sx,
+      y: sy,
+      z: sz,
+      group,
+      postMesh,
+      boardMesh,
+      ctx,
+      tex,
+      lines: [],
+      isCreepy: false,
+      placed: false,
+    };
+  });
+
+  mat.signEntityPromise.then((img) => {
+    if (!img) return;
+    sharedSignImg = img;
+    signs.forEach((s) => renderSignCanvas(s.ctx, s.tex, sharedSignImg, s.lines, s.isCreepy));
+  });
+
+  ensureSignFontLoaded().then((loaded) => {
+    if (!loaded) return;
+    signs.forEach((s) => renderSignCanvas(s.ctx, s.tex, sharedSignImg, s.lines, s.isCreepy));
+  });
 
   const staticBlockedCells = new Set([
     '7,5',  // crafting table
@@ -1095,27 +1324,34 @@ function buildNeuroCraftPlayer() {
   playerRig.add(hitProxy);
   const playerProxy = [hitProxy];
 
-  // 3D pixel-extruded Diamond Axe & Pickaxe from Trailers Vision
+  // 3D pixel-extruded Diamond Axe & Pickaxe attached to anatomical right arm (leftArm mesh at -X)
   const axeGroup = buildPixelItem('diamond_axe.png', px, 2, 13);
   axeGroup.position.set(0, -5.2 * px, 1.8 * px);
-  axeGroup.rotation.x = 0.55;
-  rightArm.add(axeGroup);
+  axeGroup.rotation.x = 0.45;
+  leftArm.add(axeGroup);
 
   const pickaxeGroup = buildPixelItem('diamond_pickaxe.png', px, 2, 13);
   pickaxeGroup.position.set(0, -5.2 * px, 1.8 * px);
-  pickaxeGroup.rotation.x = 0.55;
+  pickaxeGroup.rotation.x = 0.45;
   pickaxeGroup.visible = false;
-  rightArm.add(pickaxeGroup);
+  leftArm.add(pickaxeGroup);
 
-  // Held mini building block attached to rightArm hand
+  // Held mini building block attached to anatomical right hand (leftArm mesh at -X)
   const heldBlock = new THREE.Mesh(
     new THREE.BoxGeometry(b * 0.4, b * 0.4, b * 0.4),
     mat.planks
   );
   heldBlock.position.set(0, -5.5 * px, 3.2 * px);
   heldBlock.visible = false;
-  heldBlock.userData = { part: 'rightArm' };
-  rightArm.add(heldBlock);
+  heldBlock.userData = { part: 'leftArm' };
+  leftArm.add(heldBlock);
+
+  // Held upright oak sign icon for sign-placing trips
+  const signItemGroup = buildPixelItem('oak_sign_item.png', px, 8, 14, true);
+  signItemGroup.position.set(0, -5.2 * px, 2.2 * px);
+  signItemGroup.rotation.x = 0.25;
+  signItemGroup.visible = false;
+  leftArm.add(signItemGroup);
 
   // --- 7. Official Textured Primed TNT Pool ---
   const TNT_POOL_SIZE = 3;
@@ -1199,6 +1435,7 @@ function buildNeuroCraftPlayer() {
   const _headLookQuat = new THREE.Quaternion();
   const _targetNodes = restCoords.map(() => new THREE.Vector3());
   const _returnStart = restCoords.map(() => new THREE.Vector3());
+  const _camLocal = new THREE.Vector3(0, 2.35, 7.6);
 
   const computeAgentNodes = (
     legSwing,
@@ -1211,33 +1448,35 @@ function buildNeuroCraftPlayer() {
   ) => {
     const legLen = 12 * px;
     const armLen = 12 * px;
-    const hipY = 12 * px + walkY - 2.0 * px * crouch;
-    const shZ = 2.2 * px * crouch;
-    const shY = 24 * px + walkY - 2.4 * px * crouch;
-    const headZ = 2.4 * px * crouch;
-    const headY = 32 * px + walkY - 2.6 * px * crouch;
+    const hipZ = -2.0 * px * crouch;
+    const hipY = 12 * px + walkY - 2.5 * px * crouch;
+    const shZ = 4.2 * px * crouch;
+    const shY = 24 * px + walkY - 4.2 * px * crouch;
+    const headZ = shZ + 0.5 * px * crouch;
+    const headY = shY + 8 * px;
     const swingArc = swingAnim > 0 ? Math.sin(Math.pow(1 - swingAnim, 0.72) * Math.PI) : 0;
-    const rArmTotal = rightArmSwing + swingArc * 1.55;
+    const toolArmTotal = leftArmSwing + swingArc * 1.55;
 
-    out[0].set(-2 * px, hipY, 0);
-    out[1].set(2 * px, hipY, 0);
+    out[0].set(-2 * px, hipY, hipZ);
+    out[1].set(2 * px, hipY, hipZ);
     out[2].set(-4 * px, shY, shZ);
     out[3].set(4 * px, shY, shZ);
     out[4].set(0, headY, headZ);
     out[5].set(
-      -6 * px,
-      shY - Math.cos(leftArmSwing) * armLen,
-      shZ + Math.sin(leftArmSwing) * armLen
+      -6 * px + 2.2 * px * swingArc,
+      shY - Math.cos(toolArmTotal) * armLen,
+      shZ + Math.sin(toolArmTotal) * armLen
     );
     out[6].set(
-      6 * px - 2.2 * px * swingArc,
-      shY - Math.cos(rArmTotal) * armLen,
-      shZ + Math.sin(rArmTotal) * armLen
+      6 * px,
+      shY - Math.cos(rightArmSwing) * armLen,
+      shZ + Math.sin(rightArmSwing) * armLen
     );
-    // Keep boots level with terrain height while hips dip during crouch
+    // Keep boots grounded on terrain surface during exaggerated forward crouch
     const footBaseY = 12 * px + walkY;
-    out[7].set(-2 * px, footBaseY - Math.cos(legSwing) * legLen, Math.sin(legSwing) * legLen);
-    out[8].set(2 * px, footBaseY - Math.cos(-legSwing) * legLen, Math.sin(-legSwing) * legLen);
+    const footZ = 0.5 * px * crouch;
+    out[7].set(-2 * px, footBaseY - Math.cos(legSwing) * legLen, footZ + Math.sin(legSwing) * legLen);
+    out[8].set(2 * px, footBaseY - Math.cos(-legSwing) * legLen, footZ + Math.sin(-legSwing) * legLen);
   };
 
   // --- 9. Multi-Resource Autonomous Survival AI (Human-Like Locomotion, Aim & Pacing) ---
@@ -1254,15 +1493,15 @@ function buildNeuroCraftPlayer() {
 
   const canStep = (fromGx, fromGz, toGx, toGz) => {
     if (isCellBlocked(toGx, toGz)) return false;
-    return Math.abs(heightMap[toGx][toGz] - heightMap[fromGx][fromGz]) <= 1;
+    return Math.abs(getCellTopGy(toGx, toGz) - getCellTopGy(fromGx, fromGz)) <= 1;
   };
 
   const canStepDiag = (fromGx, fromGz, toGx, toGz) => {
     if (!canStep(fromGx, fromGz, toGx, toGz)) return false;
     if (fromGx !== toGx && fromGz !== toGz) {
-      const hMax = Math.max(heightMap[fromGx][fromGz], heightMap[toGx][toGz]);
+      const hMax = Math.max(getCellTopGy(fromGx, fromGz), getCellTopGy(toGx, toGz));
       if (isCellBlocked(toGx, fromGz) || isCellBlocked(fromGx, toGz)) return false;
-      if (heightMap[toGx][fromGz] > hMax || heightMap[fromGx][toGz] > hMax) return false;
+      if (getCellTopGy(toGx, fromGz) > hMax || getCellTopGy(fromGx, toGz) > hMax) return false;
     }
     return true;
   };
@@ -1276,7 +1515,7 @@ function buildNeuroCraftPlayer() {
       const sz = az + (bz - az) * t;
       const gx = xToCell(sx);
       const gz = zToCell(sz);
-      if (isCellBlocked(gx, gz) || heightMap[gx][gz] !== targetH) return false;
+      if (isCellBlocked(gx, gz) || getCellTopGy(gx, gz) !== targetH) return false;
     }
     return true;
   };
@@ -1289,7 +1528,7 @@ function buildNeuroCraftPlayer() {
       gz: c.gz,
       x: cellToX(c.gx),
       z: cellToZ(c.gz),
-      h: heightMap[c.gx][c.gz],
+      h: getCellTopGy(c.gx, c.gz),
     }));
     if (jitterFinal) {
       const last = pts[pts.length - 1];
@@ -1297,7 +1536,7 @@ function buildNeuroCraftPlayer() {
       const jz = last.z + (Math.random() - 0.5) * 0.28 * b;
       const jgx = xToCell(jx);
       const jgz = zToCell(jz);
-      if (!isCellBlocked(jgx, jgz) && heightMap[jgx][jgz] === last.h) {
+      if (!isCellBlocked(jgx, jgz) && getCellTopGy(jgx, jgz) === last.h) {
         last.x = jx;
         last.z = jz;
         last.gx = jgx;
@@ -1307,7 +1546,7 @@ function buildNeuroCraftPlayer() {
     const out = [];
     let curX = startX;
     let curZ = startZ;
-    let curH = heightMap[xToCell(startX)][zToCell(startZ)];
+    let curH = getCellTopGy(xToCell(startX), zToCell(startZ));
     let i = 0;
     while (i < pts.length) {
       if (pts[i].h !== curH) {
@@ -1505,6 +1744,17 @@ function buildNeuroCraftPlayer() {
     strafeTimer: 0,
     needsCraft: false,
     netherDur: 2.3,
+    greetCd: 8.5,
+    greetHops: 0,
+    greetSwung: false,
+    signCd: 11,
+    signIdx: 0,
+    signTyped: false,
+    signPendingCreepy: false,
+    signChops: 0,
+    lastNormalSignIdx: -1,
+    pillarPlacedMidJump: false,
+    griefPos: null,
     treeIdx: 5,
     buildIdx: 8,
     woodStock: 0,
@@ -1653,16 +1903,126 @@ function buildNeuroCraftPlayer() {
     return n;
   };
 
+  const tryStartSignAction = () => {
+    if (ai.signCd > 0) return false;
+    const placedSigns = signs.filter((s) => s.placed);
+    const unplacedSigns = signs.filter((s) => !s.placed);
+    if (
+      placedSigns.length > 0 &&
+      (unplacedSigns.length === 0 || placedSigns.length >= 3 || (placedSigns.length >= 2 && Math.random() < 0.45))
+    ) {
+      const target = placedSigns[Math.floor(Math.random() * placedSigns.length)];
+      ai.signIdx = target.idx;
+      ai.mode = 'to_sign_break';
+      ai.path = null;
+      ai.timer = 0;
+      ai.crouchTarget = 0;
+      return true;
+    }
+    if (unplacedSigns.length > 0) {
+      const target = !signs[0].placed
+        ? signs[0]
+        : unplacedSigns[Math.floor(Math.random() * unplacedSigns.length)];
+      ai.signIdx = target.idx;
+      ai.mode = 'to_sign_place';
+      ai.path = null;
+      ai.timer = 0;
+      ai.crouchTarget = 0;
+      return true;
+    }
+    return false;
+  };
+
+  const isStandingOnPillar = () =>
+    pillar.count > 0 && xToCell(ai.x) === pillar.gx && zToCell(ai.z) === pillar.gz;
+
+  const pickPillarSpotFor = (slot) => {
+    let best = PILLAR_SPOTS[0];
+    let bestD = Infinity;
+    for (let i = 0; i < PILLAR_SPOTS.length; i++) {
+      const [sx, sz] = PILLAR_SPOTS[i];
+      if (isCellBlocked(sx, sz)) continue;
+      const d = Math.hypot(sx - slot.gx, sz - slot.gz);
+      if (d < bestD) {
+        bestD = d;
+        best = PILLAR_SPOTS[i];
+      }
+    }
+    return best;
+  };
+
+  const collapsePillar = () => {
+    if (pillar.count <= 0) return;
+    const px0 = cellToX(pillar.gx);
+    const pz0 = cellToZ(pillar.gz);
+    for (let i = 0; i < pillar.count; i++) {
+      const m = pillar.meshes[i];
+      if (m) m.visible = false;
+      spawnParticles(px0, baseOffset + (pillar.baseGy + i + 0.5) * b, pz0, 0xc49660, 4, 1.35, 0.55);
+    }
+    pillar.count = 0;
+    pillar.targetCount = 0;
+  };
+
   const routeNextBuildStep = () => {
     ai.crouchTarget = 0;
     ai.pauseTimer = 0;
+    const nextIdx = findNextUnbuiltIdx();
+    const slot = nextIdx >= 0 ? cabinBlocks[nextIdx] : null;
+    const canBuildSlot = Boolean(slot && !ai.needsCraft && hasStockForSlot(slot));
+
+    if (pillar.count > 0) {
+      if (
+        isStandingOnPillar() &&
+        canBuildSlot &&
+        Math.hypot(pillar.gx - slot.gx, pillar.gz - slot.gz) <= 5.2 &&
+        slot.gy > pillar.baseGy + MAX_VERT_REACH
+      ) {
+        ai.buildIdx = nextIdx;
+        heldBlock.material = slot.mesh.material;
+        const curStandGy = pillar.baseGy + pillar.count;
+        if (slot.gy > curStandGy + MAX_VERT_REACH) {
+          pillar.targetCount = Math.min(
+            MAX_PILLAR_HEIGHT,
+            slot.gy - (pillar.baseGy + MAX_VERT_REACH)
+          );
+          ai.mode = 'pillar_up';
+          ai.timer = 0;
+          ai.pillarPlacedMidJump = false;
+        } else {
+          ai.mode = 'building';
+          ai.timer = 0;
+          ai.placeDur = 0.15 + Math.random() * 0.11;
+          ai.burstCount = 0;
+          ai.crouchTarget = 1;
+          ai.swingAnim = 1;
+          slot.mesh.visible = true;
+          slot.mesh.scale.setScalar(0.01);
+          slot.built = true;
+          if (ai.griefTargetIdx === nextIdx) ai.griefTargetIdx = -1;
+        }
+        return;
+      }
+      if (isStandingOnPillar()) {
+        ai.mode = 'pillar_down';
+        ai.path = null;
+        ai.timer = 0;
+        ai.chopPulse = 0;
+        ai.actionCd = 0.24;
+      } else {
+        ai.mode = 'to_pillar_cleanup';
+        ai.path = null;
+        ai.timer = 0;
+      }
+      return;
+    }
+
     if (ai.needsCraft) {
       ai.mode = 'to_craft';
       ai.path = null;
       ai.timer = 0;
       return;
     }
-    const nextIdx = findNextUnbuiltIdx();
     if (nextIdx < 0) {
       ai.cabinCompleted = true;
       ai.mode = 'admire';
@@ -1671,7 +2031,6 @@ function buildNeuroCraftPlayer() {
       ai.vy = 2.25;
       return;
     }
-    const slot = cabinBlocks[nextIdx];
     ai.buildIdx = nextIdx;
     ai.path = null;
     ai.timer = 0;
@@ -1693,6 +2052,19 @@ function buildNeuroCraftPlayer() {
         return;
       }
       ai.woodStock = 6; // fallback if all saplings regrowing
+    }
+    if (slot.gy > 4 + MAX_VERT_REACH) {
+      const [pgx, pgz] = pickPillarSpotFor(slot);
+      pillar.gx = pgx;
+      pillar.gz = pgz;
+      pillar.baseGy = heightMap[pgx][pgz] + 1;
+      pillar.targetCount = Math.min(
+        MAX_PILLAR_HEIGHT,
+        Math.max(1, slot.gy - (pillar.baseGy + MAX_VERT_REACH))
+      );
+      heldBlock.material = mat.planks;
+      ai.mode = 'to_pillar';
+      return;
     }
     heldBlock.material = slot.mesh.material;
     ai.mode = 'to_build';
@@ -1729,6 +2101,7 @@ function buildNeuroCraftPlayer() {
     playerParts,
     playerProxy,
     cabinMeshes,
+    signMeshes,
     terrainMeshes,
     setOrbitDragging: (dragging) => {
       isOrbitDragging = dragging;
@@ -1789,7 +2162,26 @@ function buildNeuroCraftPlayer() {
       slot.mesh.scale.setScalar(0.001);
       spawnParticles(slot.x, slot.y, slot.z, slot.particleColor, 10, 1.4, 0.7);
       ai.griefTargetIdx = idx;
+      ai.griefPos = { x: slot.x, y: slot.y, z: slot.z };
       ai.cabinCompleted = false;
+      if (!rag.active && ai.mode !== 'flee_tnt' && playerRig.visible) {
+        ai.mode = 'react_grief';
+        ai.path = null;
+        ai.timer = 0;
+        ai.vy = Math.max(ai.vy, 1.3);
+      }
+    },
+    breakSign: (mesh, now) => {
+      const idx = mesh.userData?.signIdx;
+      if (idx === undefined) return;
+      const s = signs[idx];
+      if (!s || !s.placed) return;
+      s.placed = false;
+      s.group.visible = false;
+      s.group.scale.setScalar(0.001);
+      spawnParticles(s.x, s.y + 0.8 * b, s.z, 0xb98d56, 8, 1.35, 0.65);
+      ai.griefTargetIdx = -1;
+      ai.griefPos = { x: s.x, y: s.y + 0.8 * b, z: s.z };
       if (!rag.active && ai.mode !== 'flee_tnt' && playerRig.visible) {
         ai.mode = 'react_grief';
         ai.path = null;
@@ -1819,7 +2211,7 @@ function buildNeuroCraftPlayer() {
       tnt.mesh.visible = true;
       tnt.flash.visible = false;
     },
-    setPose: (phase, idleTime) => {
+    setPose: (phase, idleTime, _settle, camWorldPos) => {
       const aiDt = Math.min(0.05, Math.max(0.001, idleTime - ai.lastTime));
       ai.lastTime = idleTime;
 
@@ -1830,6 +2222,10 @@ function buildNeuroCraftPlayer() {
         orbitVel = 0;
       }
       root.rotation.y = -0.40 + phase * 0.2 + orbitYaw;
+      if (camWorldPos) {
+        root.updateMatrixWorld();
+        root.worldToLocal(_camLocal.copy(camWorldPos));
+      }
 
       torchLight.intensity = 0.4 + Math.sin(idleTime * 11) * 0.04 + Math.cos(idleTime * 17) * 0.03;
       portalLight.intensity = 0.42 + Math.sin(idleTime * 5.2) * 0.08;
@@ -1935,8 +2331,26 @@ function buildNeuroCraftPlayer() {
                 cb.mesh.scale.setScalar(0.001);
                 spawnParticles(cb.x, cb.y, cb.z, cb.particleColor, 4, 1.6, 0.65);
                 ai.cabinCompleted = false;
-                if (ai.griefTargetIdx < 0) ai.griefTargetIdx = k;
+                if (ai.griefTargetIdx < 0) {
+                  ai.griefTargetIdx = k;
+                  ai.griefPos = { x: cb.x, y: cb.y, z: cb.z };
+                }
               }
+            }
+
+            // Break nearby standing signs within blast radius
+            for (let si = 0; si < signs.length; si++) {
+              const s = signs[si];
+              if (s.placed && Math.hypot(s.x - t.x, s.z - t.z) < 0.62) {
+                s.placed = false;
+                s.group.visible = false;
+                s.group.scale.setScalar(0.001);
+                spawnParticles(s.x, s.y + 0.8 * b, s.z, 0xb98d56, 7, 1.5, 0.65);
+              }
+            }
+
+            if (pillar.count > 0 && Math.hypot(cellToX(pillar.gx) - t.x, cellToZ(pillar.gz) - t.z) < 0.65) {
+              collapsePillar();
             }
 
             if (playerRig.visible && dToPlayer < 1.35) {
@@ -2019,6 +2433,10 @@ function buildNeuroCraftPlayer() {
       if (!rag.active) {
         ai.swingAnim = Math.max(0, ai.swingAnim - aiDt / 0.19);
         ai.sprintJumpCd = Math.max(0, ai.sprintJumpCd - aiDt);
+        if (playerRig.visible) {
+          ai.greetCd = Math.max(0, ai.greetCd - aiDt);
+          ai.signCd = Math.max(0, ai.signCd - aiDt);
+        }
         ai.glanceTimer -= aiDt;
         if (ai.glanceTimer <= 0) {
           ai.glanceTimer = 0.65 + Math.random() * 1.15;
@@ -2072,22 +2490,24 @@ function buildNeuroCraftPlayer() {
         const tryMoveHorizontal = (dx, dz) => {
           const curGxNow = xToCell(ai.x);
           const curGzNow = zToCell(ai.z);
-          const curHNow = heightMap[curGxNow][curGzNow];
+          const curHNow = getCellTopGy(curGxNow, curGzNow);
+          const canStepHoriz = (fromH, toH) =>
+            ai.mode === 'flee_tnt' ? toH <= fromH + 1 : Math.abs(toH - fromH) <= 1;
           if (dx !== 0) {
             const nx = Math.max(minChunkX, Math.min(maxChunkX, ai.x + dx));
             const nxGx = xToCell(nx);
-            if (!isCellBlocked(nxGx, curGzNow) && Math.abs(heightMap[nxGx][curGzNow] - curHNow) <= 1) {
+            if (!isCellBlocked(nxGx, curGzNow) && canStepHoriz(curHNow, getCellTopGy(nxGx, curGzNow))) {
               ai.x = nx;
             } else {
               ai.vx = 0;
             }
           }
           const updatedGx = xToCell(ai.x);
-          const updatedH = heightMap[updatedGx][curGzNow];
+          const updatedH = getCellTopGy(updatedGx, curGzNow);
           if (dz !== 0) {
             const nz = Math.max(minChunkZ, Math.min(maxChunkZ, ai.z + dz));
             const nzGz = zToCell(nz);
-            if (!isCellBlocked(updatedGx, nzGz) && Math.abs(heightMap[updatedGx][nzGz] - updatedH) <= 1) {
+            if (!isCellBlocked(updatedGx, nzGz) && canStepHoriz(updatedH, getCellTopGy(updatedGx, nzGz))) {
               ai.z = nz;
             } else {
               ai.vz = 0;
@@ -2107,7 +2527,7 @@ function buildNeuroCraftPlayer() {
               const nextWp = ai.path[ai.pathIdx + 1];
               if (
                 dist < 0.04 ||
-                (dist < 0.44 * b && heightMap[nextWp.gx][nextWp.gz] === heightMap[wp.gx][wp.gz])
+                (dist < 0.44 * b && getCellTopGy(nextWp.gx, nextWp.gz) === getCellTopGy(wp.gx, wp.gz))
               ) {
                 ai.pathIdx += 1;
                 ai.stepStuckTimer = 0;
@@ -2142,7 +2562,7 @@ function buildNeuroCraftPlayer() {
             }
 
             const onGround = ai.vy === 0 && Math.abs(ai.y - getSurfaceY(ai.x, ai.z)) < 0.015;
-            const curCellH = heightMap[xToCell(ai.x)][zToCell(ai.z)];
+            const curCellH = getCellTopGy(xToCell(ai.x), zToCell(ai.z));
 
             // Anticipatory ledge jump before stepping onto higher block
             const lookAheadGx = xToCell(ai.x + dirX * 0.45 * b);
@@ -2150,7 +2570,7 @@ function buildNeuroCraftPlayer() {
             if (
               onGround &&
               !isCellBlocked(lookAheadGx, lookAheadGz) &&
-              heightMap[lookAheadGx][lookAheadGz] === curCellH + 1
+              getCellTopGy(lookAheadGx, lookAheadGz) === curCellH + 1
             ) {
               ai.vy = 2.38;
             } else if (allowSprintJump && onGround && baseSpeed > 0.65 && ai.sprintJumpCd <= 0) {
@@ -2161,7 +2581,7 @@ function buildNeuroCraftPlayer() {
               if (
                 remDist > 2.6 * b &&
                 !isCellBlocked(jumpGx, jumpGz) &&
-                heightMap[jumpGx][jumpGz] === curCellH
+                getCellTopGy(jumpGx, jumpGz) === curCellH
               ) {
                 ai.vy = 2.02;
                 targetSpeed *= 1.22;
@@ -2240,11 +2660,19 @@ function buildNeuroCraftPlayer() {
           }
         } else if (ai.mode === 'react_grief') {
           ai.timer += aiDt;
-          const slot = cabinBlocks[ai.griefTargetIdx >= 0 ? ai.griefTargetIdx : 0];
-          aimHeadAt(slot.x, slot.y, slot.z, 'deadzone', false);
+          const fallbackSlot = cabinBlocks[ai.griefTargetIdx >= 0 ? ai.griefTargetIdx : 0];
+          const gxPos = ai.griefPos || fallbackSlot;
+          aimHeadAt(gxPos.x, gxPos.y, gxPos.z, 'deadzone', false);
           if (ai.timer >= 0.42) {
             ai.needsCraft = false;
-            routeNextBuildStep();
+            ai.griefPos = null;
+            if (ai.cabinCompleted && countUnbuilt() === 0) {
+              ai.mode = 'post_build_roam';
+              ai.path = null;
+              ai.timer = 0;
+            } else {
+              routeNextBuildStep();
+            }
           }
         } else if (ai.mode === 'to_cave') {
           if (!ai.path) {
@@ -2307,7 +2735,17 @@ function buildNeuroCraftPlayer() {
           aimHeadAt(cellToX(7), baseOffset + 4.5 * b, cellToZ(5), 'move', true);
           const status = followPath(1.02, false);
           if (status === 'arrived' || status === 'no_path') {
-            routeNextBuildStep();
+            if (tryStartSignAction()) {
+              // handled by sign placement/break transition
+            } else if (ai.greetCd <= 0) {
+              ai.mode = 'greet_user';
+              ai.path = null;
+              ai.timer = 0;
+              ai.greetHops = 0;
+              ai.greetSwung = false;
+            } else {
+              routeNextBuildStep();
+            }
           }
         } else if (ai.mode === 'to_portal') {
           if (!ai.path) {
@@ -2386,7 +2824,17 @@ function buildNeuroCraftPlayer() {
           aimHeadAt(cellToX(11), baseOffset + 5.5 * b, cellToZ(8), 'move', true);
           const status = followPath(0.98, false);
           if (status === 'arrived' || status === 'no_path') {
-            routeNextBuildStep();
+            if (tryStartSignAction()) {
+              // handled by sign placement/break transition
+            } else if (ai.greetCd <= 0) {
+              ai.mode = 'greet_user';
+              ai.path = null;
+              ai.timer = 0;
+              ai.greetHops = 0;
+              ai.greetSwung = false;
+            } else {
+              routeNextBuildStep();
+            }
           }
         } else if (ai.mode === 'to_tree') {
           const grownIdx = findNearestGrownTreeIdx();
@@ -2492,7 +2940,204 @@ function buildNeuroCraftPlayer() {
           if (ai.timer >= ai.pauseTimer) {
             ai.needsCraft = false;
             ai.pauseTimer = 0;
+            if (tryStartSignAction()) {
+              // handled by sign placement/break transition
+            } else if (ai.greetCd <= 0) {
+              ai.mode = 'greet_user';
+              ai.path = null;
+              ai.timer = 0;
+              ai.greetHops = 0;
+              ai.greetSwung = false;
+            } else {
+              routeNextBuildStep();
+            }
+          }
+        } else if (ai.mode === 'to_pillar') {
+          const ptx = cellToX(pillar.gx);
+          const ptz = cellToZ(pillar.gz);
+          if (!ai.path) {
+            ai.path = findPathToCell(xToCell(ai.x), zToCell(ai.z), pillar.gx, pillar.gz, ai.x, ai.z, false);
+            ai.pathIdx = 0;
+            ai.stepStuckTimer = 0;
+          }
+          aimHeadAt(ptx, baseOffset + pillar.baseGy * b, ptz, 'move', false);
+          const status = followPath(1.06, true);
+          if (status === 'arrived' || status === 'no_path') {
+            ai.x = ptx;
+            ai.z = ptz;
+            ai.vx = 0;
+            ai.vz = 0;
+            ai.mode = 'pillar_up';
+            ai.path = null;
+            ai.timer = 0;
+            ai.pillarPlacedMidJump = false;
+          }
+        } else if (ai.mode === 'pillar_up') {
+          const ptx = cellToX(pillar.gx);
+          const ptz = cellToZ(pillar.gz);
+          ai.x += (ptx - ai.x) * Math.min(1, aiDt * 12);
+          ai.z += (ptz - ai.z) * Math.min(1, aiDt * 12);
+          heldBlock.material = mat.planks;
+          aimHeadAt(ai.x, ai.y - 0.5, ai.z + 0.01, 'deadzone', false);
+          const onLand = ai.vy === 0 && Math.abs(ai.y - standFloorY) < 0.02;
+
+          if (pillar.count >= pillar.targetCount && onLand) {
+            const slot = cabinBlocks[ai.buildIdx];
+            if (!slot || slot.built || !hasStockForSlot(slot)) {
+              routeNextBuildStep();
+            } else {
+              heldBlock.material = slot.mesh.material;
+              ai.mode = 'building';
+              ai.timer = 0;
+              ai.placeDur = 0.15 + Math.random() * 0.11;
+              ai.burstCount = 0;
+              ai.pauseTimer = 0;
+              ai.crouchTarget = 1;
+              ai.swingAnim = 1;
+              slot.mesh.visible = true;
+              slot.mesh.scale.setScalar(0.01);
+              slot.built = true;
+              if (ai.griefTargetIdx === ai.buildIdx) ai.griefTargetIdx = -1;
+            }
+          } else {
+            if (onLand) {
+              ai.timer += aiDt;
+              if (ai.timer >= 0.09) {
+                ai.timer = 0;
+                ai.vy = 2.58;
+                ai.pillarPlacedMidJump = false;
+              }
+            } else if (
+              !ai.pillarPlacedMidJump &&
+              pillar.count < MAX_PILLAR_HEIGHT &&
+              ai.y >= baseOffset + (pillar.baseGy + pillar.count + 0.92) * b
+            ) {
+              const m = pillar.meshes[pillar.count];
+              if (m) {
+                m.position.set(
+                  ptx,
+                  baseOffset + (pillar.baseGy + pillar.count + 0.5) * b,
+                  ptz
+                );
+                m.visible = true;
+              }
+              spawnParticles(
+                ptx,
+                baseOffset + (pillar.baseGy + pillar.count + 0.5) * b,
+                ptz,
+                0xc49660,
+                4,
+                0.8,
+                0.4
+              );
+              pillar.count += 1;
+              ai.pillarPlacedMidJump = true;
+              ai.swingAnim = 1;
+              ai.timer = 0;
+            }
+          }
+        } else if (ai.mode === 'pillar_down') {
+          if (pillar.count <= 0) {
+            ai.crouchTarget = 0;
             routeNextBuildStep();
+          } else {
+            const ptx = cellToX(pillar.gx);
+            const ptz = cellToZ(pillar.gz);
+            ai.x += (ptx - ai.x) * Math.min(1, aiDt * 12);
+            ai.z += (ptz - ai.z) * Math.min(1, aiDt * 12);
+            ai.crouchTarget = 0.5;
+            aimHeadAt(ai.x, ai.y - 0.5, ai.z + 0.01, 'deadzone', false);
+            const onLand = ai.vy === 0 && Math.abs(ai.y - standFloorY) < 0.02;
+            if (onLand) {
+              ai.chopPulse += aiDt;
+              if (ai.chopPulse >= ai.actionCd) {
+                ai.chopPulse = 0;
+                ai.actionCd = 0.22 + Math.random() * 0.08;
+                ai.swingAnim = 1;
+                pillar.count -= 1;
+                const m = pillar.meshes[pillar.count];
+                if (m) m.visible = false;
+                spawnParticles(
+                  ptx,
+                  baseOffset + (pillar.baseGy + pillar.count + 0.5) * b,
+                  ptz,
+                  0xc49660,
+                  5,
+                  1.1,
+                  0.45
+                );
+                if (pillar.count <= 0) {
+                  ai.crouchTarget = 0;
+                  routeNextBuildStep();
+                }
+              }
+            }
+          }
+        } else if (ai.mode === 'to_pillar_cleanup') {
+          if (pillar.count <= 0) {
+            routeNextBuildStep();
+          } else {
+            if (!ai.path) {
+              ai.path = findPathToAdjacent(
+                xToCell(ai.x),
+                zToCell(ai.z),
+                pillar.gx,
+                pillar.gz,
+                ai.x,
+                ai.z
+              );
+              ai.pathIdx = 0;
+              ai.stepStuckTimer = 0;
+            }
+            aimHeadAt(
+              cellToX(pillar.gx),
+              baseOffset + (pillar.baseGy + pillar.count - 0.5) * b,
+              cellToZ(pillar.gz),
+              'move',
+              false
+            );
+            const status = followPath(1.04, true);
+            if (status === 'arrived' || status === 'no_path') {
+              ai.mode = 'cleanup_pillar';
+              ai.path = null;
+              ai.chopPulse = 0;
+              ai.actionCd = 0.24;
+            }
+          }
+        } else if (ai.mode === 'cleanup_pillar') {
+          if (pillar.count <= 0) {
+            routeNextBuildStep();
+          } else {
+            const ptx = cellToX(pillar.gx);
+            const ptz = cellToZ(pillar.gz);
+            aimHeadAt(
+              ptx,
+              baseOffset + (pillar.baseGy + pillar.count - 0.5) * b,
+              ptz,
+              'deadzone',
+              false
+            );
+            ai.chopPulse += aiDt;
+            if (ai.chopPulse >= ai.actionCd) {
+              ai.chopPulse = 0;
+              ai.actionCd = 0.24;
+              ai.swingAnim = 1;
+              pillar.count -= 1;
+              const m = pillar.meshes[pillar.count];
+              if (m) m.visible = false;
+              spawnParticles(
+                ptx,
+                baseOffset + (pillar.baseGy + pillar.count + 0.5) * b,
+                ptz,
+                0xc49660,
+                6,
+                1.2,
+                0.5
+              );
+              if (pillar.count <= 0) {
+                routeNextBuildStep();
+              }
+            }
           }
         } else if (ai.mode === 'to_build') {
           const nextIdx = findNextUnbuiltIdx();
@@ -2504,7 +3149,7 @@ function buildNeuroCraftPlayer() {
             ai.vy = 2.25;
           } else {
             const slot = cabinBlocks[nextIdx];
-            if (!hasStockForSlot(slot)) {
+            if (!hasStockForSlot(slot) || slot.gy > 4 + MAX_VERT_REACH) {
               routeNextBuildStep();
             } else {
               ai.buildIdx = nextIdx;
@@ -2549,17 +3194,14 @@ function buildNeuroCraftPlayer() {
           heldBlock.material = slot.mesh.material;
           if (ai.pauseTimer > 0) {
             ai.pauseTimer -= aiDt;
-            ai.crouchTarget = 0;
+            ai.crouchTarget = isStandingOnPillar() ? 1 : 0;
             aimHeadAt(slot.x, slot.y, slot.z, 'deadzone', true);
             if (ai.pauseTimer <= 0) {
               ai.pauseTimer = 0;
               ai.timer = 0;
               const nextIdx = findNextUnbuiltIdx();
               if (nextIdx < 0) {
-                ai.cabinCompleted = true;
-                ai.mode = 'admire';
-                ai.path = null;
-                ai.vy = 2.25;
+                routeNextBuildStep();
               } else {
                 const nextSlot = cabinBlocks[nextIdx];
                 if (!hasStockForSlot(nextSlot)) {
@@ -2567,22 +3209,37 @@ function buildNeuroCraftPlayer() {
                 } else {
                   const pgx = xToCell(ai.x);
                   const pgz = zToCell(ai.z);
-                  ai.buildIdx = nextIdx;
-                  if (Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= 3.8) {
-                    ai.placeDur = 0.15 + Math.random() * 0.11;
-                    ai.swingAnim = 1;
-                    ai.crouchTarget =
-                      nextSlot.y <= ai.y + 1.1 * b && Math.random() < 0.4 ? 1 : 0;
-                    if (nextSlot.y > ai.y + 3 * b && ai.vy === 0 && Math.random() < 0.4) {
-                      ai.vy = 1.9;
+                  const onPillar = isStandingOnPillar();
+                  const curStandGy = getCellTopGy(pgx, pgz) + 1;
+                  const maxHoriz = onPillar ? 5.2 : 3.8;
+                  if (Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= maxHoriz) {
+                    if (nextSlot.gy <= curStandGy + MAX_VERT_REACH) {
+                      ai.buildIdx = nextIdx;
+                      ai.placeDur = 0.15 + Math.random() * 0.11;
+                      ai.swingAnim = 1;
+                      ai.crouchTarget =
+                        onPillar || (nextSlot.y <= ai.y + 1.1 * b && Math.random() < 0.4) ? 1 : 0;
+                      if (!onPillar && nextSlot.y > ai.y + 3 * b && ai.vy === 0 && Math.random() < 0.4) {
+                        ai.vy = 1.9;
+                      }
+                      nextSlot.mesh.visible = true;
+                      nextSlot.mesh.scale.setScalar(0.01);
+                      nextSlot.built = true;
+                      if (ai.griefTargetIdx === nextIdx) ai.griefTargetIdx = -1;
+                    } else if (onPillar) {
+                      ai.buildIdx = nextIdx;
+                      pillar.targetCount = Math.min(
+                        MAX_PILLAR_HEIGHT,
+                        nextSlot.gy - (pillar.baseGy + MAX_VERT_REACH)
+                      );
+                      ai.mode = 'pillar_up';
+                      ai.timer = 0;
+                      ai.pillarPlacedMidJump = false;
+                    } else {
+                      routeNextBuildStep();
                     }
-                    nextSlot.mesh.visible = true;
-                    nextSlot.mesh.scale.setScalar(0.01);
-                    nextSlot.built = true;
-                    if (ai.griefTargetIdx === nextIdx) ai.griefTargetIdx = -1;
                   } else {
-                    ai.mode = 'to_build';
-                    ai.path = null;
+                    routeNextBuildStep();
                   }
                 }
               }
@@ -2590,22 +3247,27 @@ function buildNeuroCraftPlayer() {
           } else {
             aimHeadAt(slot.x, slot.y, slot.z, 'deadzone', false);
 
-            // Subtle live strafe along tangent perpendicular to target block
-            const bx = slot.x - ai.x;
-            const bz = slot.z - ai.z;
-            const bDist = Math.hypot(bx, bz) || 0.001;
-            const tanX = (-bz / bDist) * ai.strafeDir;
-            const tanZ = (bx / bDist) * ai.strafeDir;
-            const strafeSpd = 0.24;
-            const sgx = xToCell(ai.x + tanX * strafeSpd * aiDt);
-            const sgz = zToCell(ai.z + tanZ * strafeSpd * aiDt);
-            if (!isCellBlocked(sgx, sgz) && heightMap[sgx][sgz] === heightMap[curGx][curGz]) {
-              tryMoveHorizontal(tanX * strafeSpd * aiDt, tanZ * strafeSpd * aiDt);
-            }
-            ai.strafeTimer -= aiDt;
-            if (ai.strafeTimer <= 0) {
-              ai.strafeTimer = 0.35 + Math.random() * 0.45;
-              ai.strafeDir = -ai.strafeDir;
+            // Subtle live strafe when on flat ground (hold still & sneak when perched on pillar)
+            const onPillar = isStandingOnPillar();
+            if (onPillar) {
+              ai.crouchTarget = 1;
+            } else {
+              const bx = slot.x - ai.x;
+              const bz = slot.z - ai.z;
+              const bDist = Math.hypot(bx, bz) || 0.001;
+              const tanX = (-bz / bDist) * ai.strafeDir;
+              const tanZ = (bx / bDist) * ai.strafeDir;
+              const strafeSpd = 0.24;
+              const sgx = xToCell(ai.x + tanX * strafeSpd * aiDt);
+              const sgz = zToCell(ai.z + tanZ * strafeSpd * aiDt);
+              if (!isCellBlocked(sgx, sgz) && getCellTopGy(sgx, sgz) === getCellTopGy(curGx, curGz)) {
+                tryMoveHorizontal(tanX * strafeSpd * aiDt, tanZ * strafeSpd * aiDt);
+              }
+              ai.strafeTimer -= aiDt;
+              if (ai.strafeTimer <= 0) {
+                ai.strafeTimer = 0.35 + Math.random() * 0.45;
+                ai.strafeDir = -ai.strafeDir;
+              }
             }
 
             ai.timer += aiDt;
@@ -2623,11 +3285,7 @@ function buildNeuroCraftPlayer() {
 
               const nextIdx = findNextUnbuiltIdx();
               if (nextIdx < 0) {
-                ai.crouchTarget = 0;
-                ai.cabinCompleted = true;
-                ai.mode = 'admire';
-                ai.path = null;
-                ai.vy = 2.25;
+                routeNextBuildStep();
               } else {
                 const nextSlot = cabinBlocks[nextIdx];
                 if (!hasStockForSlot(nextSlot)) {
@@ -2635,30 +3293,42 @@ function buildNeuroCraftPlayer() {
                 } else {
                   const pgx = xToCell(ai.x);
                   const pgz = zToCell(ai.z);
+                  const curStandGy = getCellTopGy(pgx, pgz) + 1;
+                  const maxHoriz = onPillar ? 5.2 : 3.8;
                   const maxBurst = 3 + (nextIdx % 3); // 3..5 blocks before brief re-aim pause
-                  if (
-                    ai.burstCount >= maxBurst &&
-                    Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= 3.8
-                  ) {
-                    ai.burstCount = 0;
-                    ai.pauseTimer = 0.25 + Math.random() * 0.25;
-                  } else if (Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= 3.8) {
-                    ai.buildIdx = nextIdx;
-                    ai.placeDur = 0.15 + Math.random() * 0.11;
-                    ai.swingAnim = 1;
-                    ai.crouchTarget =
-                      nextSlot.y <= ai.y + 1.1 * b && Math.random() < 0.4 ? 1 : 0;
-                    if (nextSlot.y > ai.y + 3 * b && ai.vy === 0 && Math.random() < 0.4) {
-                      ai.vy = 1.9;
+                  if (Math.hypot(pgx - nextSlot.gx, pgz - nextSlot.gz) <= maxHoriz) {
+                    if (nextSlot.gy <= curStandGy + MAX_VERT_REACH) {
+                      if (ai.burstCount >= maxBurst) {
+                        ai.burstCount = 0;
+                        ai.pauseTimer = 0.25 + Math.random() * 0.25;
+                      } else {
+                        ai.buildIdx = nextIdx;
+                        ai.placeDur = 0.15 + Math.random() * 0.11;
+                        ai.swingAnim = 1;
+                        ai.crouchTarget =
+                          onPillar || (nextSlot.y <= ai.y + 1.1 * b && Math.random() < 0.4) ? 1 : 0;
+                        if (!onPillar && nextSlot.y > ai.y + 3 * b && ai.vy === 0 && Math.random() < 0.4) {
+                          ai.vy = 1.9;
+                        }
+                        nextSlot.mesh.visible = true;
+                        nextSlot.mesh.scale.setScalar(0.01);
+                        nextSlot.built = true;
+                        if (ai.griefTargetIdx === nextIdx) ai.griefTargetIdx = -1;
+                      }
+                    } else if (onPillar) {
+                      ai.buildIdx = nextIdx;
+                      pillar.targetCount = Math.min(
+                        MAX_PILLAR_HEIGHT,
+                        nextSlot.gy - (pillar.baseGy + MAX_VERT_REACH)
+                      );
+                      ai.mode = 'pillar_up';
+                      ai.timer = 0;
+                      ai.pillarPlacedMidJump = false;
+                    } else {
+                      routeNextBuildStep();
                     }
-                    nextSlot.mesh.visible = true;
-                    nextSlot.mesh.scale.setScalar(0.01);
-                    nextSlot.built = true;
-                    if (ai.griefTargetIdx === nextIdx) ai.griefTargetIdx = -1;
                   } else {
-                    ai.crouchTarget = 0;
-                    ai.mode = 'to_build';
-                    ai.path = null;
+                    routeNextBuildStep();
                   }
                 }
               }
@@ -2666,26 +3336,213 @@ function buildNeuroCraftPlayer() {
           }
         } else if (ai.mode === 'admire') {
           ai.timer += aiDt;
-          aimHeadAt(cellToX(11), baseOffset + 8.5 * b, cellToZ(8), 'face', true);
-          // Classic Minecraft friendly double-crouch ("shift-bounce")
-          if ((ai.timer > 0.25 && ai.timer < 0.45) || (ai.timer > 0.60 && ai.timer < 0.80)) {
-            ai.crouchTarget = 1;
+          if (ai.timer < 0.85) {
+            aimHeadAt(cellToX(11), baseOffset + 8.5 * b, cellToZ(8), 'face', true);
+            ai.crouchTarget = 0;
           } else {
-            ai.crouchTarget = 0;
+            aimHeadAt(_camLocal.x, _camLocal.y, _camLocal.z, 'face', false);
+            // Friendly double crouch-bounce then jump + mid-air left-click at user
+            if ((ai.timer > 0.90 && ai.timer < 1.08) || (ai.timer > 1.15 && ai.timer < 1.32)) {
+              ai.crouchTarget = 1;
+            } else {
+              ai.crouchTarget = 0;
+            }
+            if (ai.timer > 1.35 && ai.timer < 1.45 && ai.vy === 0) {
+              ai.vy = 2.42;
+              ai.greetSwung = false;
+            }
+            if (!ai.greetSwung && ai.y > standFloorY + 0.04 && ai.vy < 0.55) {
+              ai.swingAnim = 1;
+              ai.greetSwung = true;
+            }
           }
-          if (ai.timer > 0.95 && ai.timer < 1.05 && ai.vy === 0) {
-            ai.vy = 2.15;
-          }
-          if (ai.timer >= 2.2) {
+          if (ai.timer >= 2.3) {
             ai.crouchTarget = 0;
+            ai.greetCd = 11 + Math.random() * 6;
             ai.mode = 'post_build_roam';
             ai.patrolIdx = 0;
             ai.path = null;
             ai.timer = 0;
             ai.actionCd = 1.2 + Math.random() * 1.4;
           }
+        } else if (ai.mode === 'greet_user') {
+          ai.timer += aiDt;
+          aimHeadAt(_camLocal.x, _camLocal.y, _camLocal.z, 'face', false);
+          if ((ai.timer > 0.08 && ai.timer < 0.28) || (ai.timer > 0.95 && ai.timer < 1.12)) {
+            ai.crouchTarget = 1;
+          } else {
+            ai.crouchTarget = 0;
+          }
+          if (ai.greetHops === 0 && ai.timer >= 0.34 && ai.vy === 0) {
+            ai.vy = 2.42;
+            ai.greetHops = 1;
+            ai.greetSwung = false;
+          } else if (ai.greetHops === 1 && ai.timer >= 1.18 && ai.vy === 0) {
+            ai.vy = 2.42;
+            ai.greetHops = 2;
+            ai.greetSwung = false;
+          }
+          if (!ai.greetSwung && ai.y > standFloorY + 0.04 && ai.vy < 0.55) {
+            ai.swingAnim = 1;
+            ai.greetSwung = true;
+          }
+          if (ai.timer >= 1.85) {
+            ai.crouchTarget = 0;
+            ai.greetCd = 11 + Math.random() * 6;
+            if (tryStartSignAction()) {
+              // handled by sign placement/break transition
+            } else if (ai.cabinCompleted && countUnbuilt() === 0) {
+              ai.mode = 'post_build_roam';
+              ai.path = null;
+              ai.timer = 0;
+              ai.actionCd = 1.2 + Math.random() * 1.4;
+            } else {
+              routeNextBuildStep();
+            }
+          }
+        } else if (ai.mode === 'to_sign_place') {
+          const s = signs[ai.signIdx];
+          if (!s || s.placed) {
+            routeNextBuildStep();
+          } else {
+            if (!ai.path) {
+              ai.path = findPathToAdjacent(xToCell(ai.x), zToCell(ai.z), s.gx, s.gz, ai.x, ai.z);
+              ai.pathIdx = 0;
+              ai.stepStuckTimer = 0;
+            }
+            aimHeadAt(s.x, s.y + 0.65 * b, s.z, 'move', false);
+            const status = followPath(1.02, true);
+            if (status === 'arrived' || status === 'no_path') {
+              s.placed = true;
+              s.lines = [];
+              s.isCreepy = false;
+              renderSignCanvas(s.ctx, s.tex, sharedSignImg, [], false);
+              s.group.visible = true;
+              s.group.scale.setScalar(0.01);
+              spawnParticles(s.x, s.y + 0.6 * b, s.z, 0xb98d56, 4, 0.85, 0.45);
+              ai.swingAnim = 1;
+              ai.mode = 'placing_sign';
+              ai.path = null;
+              ai.timer = 0;
+              ai.signTyped = false;
+              ai.signPendingCreepy = false;
+              ai.pauseTimer = 0.75 + Math.random() * 0.45;
+            }
+          }
+        } else if (ai.mode === 'placing_sign') {
+          const s = signs[ai.signIdx];
+          if (!s || !s.placed) {
+            routeNextBuildStep();
+          } else {
+            ai.timer += aiDt;
+            const pop = ai.timer < 0.18 ? 1 - Math.pow(1 - ai.timer / 0.18, 3) : 1;
+            s.group.scale.setScalar(pop);
+            if (!ai.signTyped) {
+              aimHeadAt(s.x, s.y + 0.9 * b, s.z, 'deadzone', false);
+              if (ai.timer >= ai.pauseTimer) {
+                const isCreepy = Math.random() < 0.01;
+                let chosen;
+                if (isCreepy) {
+                  chosen = CREEPY_SIGN_TEXTS[Math.floor(Math.random() * CREEPY_SIGN_TEXTS.length)];
+                } else {
+                  let normIdx = Math.floor(Math.random() * NORMAL_SIGN_TEXTS.length);
+                  if (normIdx === ai.lastNormalSignIdx && NORMAL_SIGN_TEXTS.length > 1) {
+                    normIdx = (normIdx + 1) % NORMAL_SIGN_TEXTS.length;
+                  }
+                  ai.lastNormalSignIdx = normIdx;
+                  chosen = NORMAL_SIGN_TEXTS[normIdx];
+                }
+                s.lines = chosen;
+                s.isCreepy = isCreepy;
+                renderSignCanvas(s.ctx, s.tex, sharedSignImg, s.lines, isCreepy);
+                ai.signTyped = true;
+                ai.signPendingCreepy = isCreepy;
+                ai.timer = 0;
+                ai.pauseTimer = isCreepy ? 0.95 : 0.35;
+              }
+            } else {
+              if (ai.signPendingCreepy) {
+                aimHeadAt(_camLocal.x, _camLocal.y, _camLocal.z, 'deadzone', false);
+              } else {
+                aimHeadAt(s.x, s.y + 0.9 * b, s.z, 'deadzone', true);
+              }
+              if (ai.timer >= ai.pauseTimer) {
+                ai.signCd = 14 + Math.random() * 10;
+                if (ai.cabinCompleted && countUnbuilt() === 0) {
+                  ai.mode = 'post_build_roam';
+                  ai.path = null;
+                  ai.timer = 0;
+                  ai.actionCd = 1.2 + Math.random() * 1.4;
+                } else {
+                  routeNextBuildStep();
+                }
+              }
+            }
+          }
+        } else if (ai.mode === 'to_sign_break') {
+          const s = signs[ai.signIdx];
+          if (!s || !s.placed) {
+            ai.signCd = 6;
+            if (ai.cabinCompleted && countUnbuilt() === 0) {
+              ai.mode = 'post_build_roam';
+              ai.path = null;
+            } else {
+              routeNextBuildStep();
+            }
+          } else {
+            if (!ai.path) {
+              ai.path = findPathToAdjacent(xToCell(ai.x), zToCell(ai.z), s.gx, s.gz, ai.x, ai.z);
+              ai.pathIdx = 0;
+              ai.stepStuckTimer = 0;
+            }
+            aimHeadAt(s.x, s.y + 0.85 * b, s.z, 'move', false);
+            const status = followPath(1.02, true);
+            if (status === 'arrived' || status === 'no_path') {
+              ai.mode = 'breaking_sign';
+              ai.path = null;
+              ai.timer = 0;
+              ai.chopPulse = 0;
+              ai.signChops = 0;
+              ai.actionCd = 0.26;
+            }
+          }
+        } else if (ai.mode === 'breaking_sign') {
+          const s = signs[ai.signIdx];
+          if (!s || !s.placed) {
+            ai.signCd = 8;
+            if (ai.cabinCompleted && countUnbuilt() === 0) {
+              ai.mode = 'post_build_roam';
+              ai.path = null;
+            } else {
+              routeNextBuildStep();
+            }
+          } else {
+            aimHeadAt(s.x, s.y + 0.85 * b, s.z, 'deadzone', false);
+            ai.chopPulse += aiDt;
+            if (ai.chopPulse >= ai.actionCd) {
+              ai.chopPulse = 0;
+              ai.swingAnim = 1;
+              ai.signChops += 1;
+              spawnParticles(s.x, s.y + 0.85 * b, s.z, 0xb98d56, 5, 1.15, 0.5);
+              if (ai.signChops >= 2) {
+                s.placed = false;
+                s.group.visible = false;
+                s.group.scale.setScalar(0.001);
+                spawnParticles(s.x, s.y + 0.8 * b, s.z, 0xb98d56, 9, 1.4, 0.65);
+                ai.signCd = 10 + Math.random() * 8;
+                if (ai.cabinCompleted && countUnbuilt() === 0) {
+                  ai.mode = 'post_build_roam';
+                  ai.path = null;
+                  ai.timer = 0;
+                  ai.actionCd = 1.2 + Math.random() * 1.4;
+                } else {
+                  routeNextBuildStep();
+                }
+              }
+            }
+          }
         } else if (ai.mode === 'post_build_roam') {
-          if (countUnbuilt() > 0) {
+          if (countUnbuilt() > 0 || pillar.count > 0) {
             ai.crouchTarget = 0;
             routeNextBuildStep();
           } else {
@@ -2709,8 +3566,7 @@ function buildNeuroCraftPlayer() {
                 const lm = lookLandmarks[ai.lookLandmarkIdx];
                 aimHeadAt(lm[0], lm[1], lm[2], 'deadzone', true);
               } else {
-                // Brief glance toward the viewer/camera
-                aimHeadAt(ai.x + 1.2, ai.y + 0.55, ai.z + 2.4, 'deadzone', false);
+                aimHeadAt(_camLocal.x, _camLocal.y, _camLocal.z, 'deadzone', false);
               }
               if (ai.timer > 0.35 && ai.timer < 0.75 && ai.patrolIdx % 3 === 1) {
                 ai.crouchTarget = 1;
@@ -2722,7 +3578,13 @@ function buildNeuroCraftPlayer() {
                 ai.timer = 0;
                 ai.actionCd = 1.2 + Math.random() * 1.4;
                 ai.path = null;
-                if (countGrownTrees() >= 4 && Math.random() < 0.3) {
+                if (tryStartSignAction()) {
+                  // handled by sign placement/break transition
+                } else if (ai.greetCd <= 0) {
+                  ai.mode = 'greet_user';
+                  ai.greetHops = 0;
+                  ai.greetSwung = false;
+                } else if (countGrownTrees() >= 4 && Math.random() < 0.3) {
                   ai.treeIdx = findNearestGrownTreeIdx();
                   ai.mode = 'to_tree';
                 } else {
@@ -2764,11 +3626,18 @@ function buildNeuroCraftPlayer() {
           leftArmSwing = -breathe;
         }
 
-        const showHeldBlock = ai.mode === 'to_build' || ai.mode === 'building';
-        const showPickaxe = !showHeldBlock && (ai.mode === 'to_cave' || ai.mode === 'exit_cave');
-        axeGroup.visible = !showHeldBlock && !showPickaxe;
+        const showSignItem = ai.mode === 'to_sign_place' || ai.mode === 'placing_sign';
+        const showHeldBlock =
+          !showSignItem &&
+          (ai.mode === 'to_build' ||
+            ai.mode === 'building' ||
+            ai.mode === 'to_pillar' ||
+            ai.mode === 'pillar_up');
+        const showPickaxe = !showSignItem && !showHeldBlock && (ai.mode === 'to_cave' || ai.mode === 'exit_cave');
+        axeGroup.visible = !showSignItem && !showHeldBlock && !showPickaxe;
         pickaxeGroup.visible = showPickaxe;
         heldBlock.visible = showHeldBlock;
+        signItemGroup.visible = showSignItem;
       }
 
       playerRig.position.set(ai.x, ai.y, ai.z);
@@ -4234,14 +5103,16 @@ const STATUE_SLOTS = [
   { center: 0.8, targetX: -2.15, enterFrom: -14 },
 ];
 
-function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
+function StageCanvas({ scrollProgress, loopZooAnimals = [], onNeuroZoomChange }) {
   const containerRef = useRef(null);
   const progressRef = useRef(scrollProgress);
   const loopZooRef = useRef(loopZooAnimals);
+  const onNeuroZoomRef = useRef(onNeuroZoomChange);
   const syncLoopZooRef = useRef(null);
   const scheduleRenderRef = useRef(null);
   progressRef.current = scrollProgress;
   loopZooRef.current = loopZooAnimals;
+  onNeuroZoomRef.current = onNeuroZoomChange;
 
   useEffect(() => {
     if (scheduleRenderRef.current) {
@@ -4271,19 +5142,25 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
     let isMobile = width < 900;
-    const applyCameraWithPitch = (pitchOffset = 0) => {
+    const applyCameraWithPitch = (pitchOffset = 0, zoomFactor = 1, zoomWeight = 0) => {
       const baseCamY = isMobile ? 2.4 : 2.35;
       const baseCamZ = isMobile ? 10.2 : 7.6;
-      const lookY = isMobile ? 0.2 : 1.05;
-      const dy0 = baseCamY - lookY;
-      const radius = Math.hypot(dy0, baseCamZ);
+      const baseLookY = isMobile ? 0.2 : 1.05;
+      const effZoom = 1 + (zoomFactor - 1) * zoomWeight;
+      const zoomInT = Math.max(0, Math.min(1, (1 - effZoom) / 0.55));
+      const targetCenterX = isMobile ? 0 : STATUE_SLOTS[0].targetX;
+      const lookX = targetCenterX * zoomInT;
+      const camX = targetCenterX * zoomInT;
+      const lookY = baseLookY + ((isMobile ? 0.65 : 0.88) - baseLookY) * zoomInT;
+      const dy0 = baseCamY - baseLookY;
+      const radius = Math.hypot(dy0, baseCamZ) * effZoom;
       const effElev = Math.atan2(dy0, baseCamZ) + pitchOffset;
-      camera.position.set(0, lookY + Math.sin(effElev) * radius, Math.cos(effElev) * radius);
-      camera.lookAt(0, lookY, 0);
+      camera.position.set(camX, lookY + Math.sin(effElev) * radius, Math.cos(effElev) * radius);
+      camera.lookAt(lookX, lookY, 0);
     };
     const applyCameraLayout = (w) => {
       isMobile = w < 900;
-      applyCameraWithPitch(0);
+      applyCameraWithPitch(0, 1, 0);
     };
     applyCameraLayout(width);
 
@@ -4368,6 +5245,12 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
     let loopClickedIdx = -1;
     let neuroPitch = 0;
     let neuroPitchTarget = 0;
+    let neuroZoom = 1;
+    let neuroZoomTarget = 1;
+    let lastReportedZoomFade = 0;
+    let gestureStartZoom = 1;
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
     const neuroPointer = {
       down: false,
       dragging: false,
@@ -4399,6 +5282,8 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
             statue.resetOrbit();
             neuroPitch = 0;
             neuroPitchTarget = 0;
+            neuroZoom = 1;
+            neuroZoomTarget = 1;
           } else if (i === 2) {
             voxelStartTime = null;
             statue.resetOffsets();
@@ -4426,7 +5311,7 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
           if (voxelStartTime === null) voxelStartTime = idleTime;
           settleProgress = Math.min(1, (idleTime - voxelStartTime) / 10);
         }
-        statue.setPose(entryPhase, idleTime, settleProgress);
+        statue.setPose(entryPhase, idleTime, settleProgress, camera.position);
 
         const weight = Math.max(0, 1 - absDist / halfWindow);
         if (i === 0) neuroWeight = weight;
@@ -4438,9 +5323,24 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       });
 
       activeStatueIdx = activeWeight > 0.35 ? bestIdx : -1;
-      if (activeStatueIdx !== 0) neuroPitchTarget *= 0.9;
+      if (activeStatueIdx !== 0) {
+        neuroPitchTarget *= 0.9;
+        neuroZoomTarget += (1 - neuroZoomTarget) * 0.12;
+      }
       neuroPitch += (neuroPitchTarget - neuroPitch) * 0.18;
-      applyCameraWithPitch(neuroPitch * neuroWeight);
+      neuroZoom += (neuroZoomTarget - neuroZoom) * 0.22;
+      applyCameraWithPitch(neuroPitch * neuroWeight, neuroZoom, neuroWeight);
+
+      const effZoomNow = 1 + (neuroZoom - 1) * neuroWeight;
+      const rawFade = Math.max(0, Math.min(1, (0.94 - effZoomNow) / 0.3));
+      const zoomFade = rawFade < 0.005 ? 0 : rawFade > 0.995 ? 1 : rawFade;
+      if (
+        Math.abs(zoomFade - lastReportedZoomFade) > 0.004 ||
+        ((zoomFade === 0 || zoomFade === 1) && zoomFade !== lastReportedZoomFade)
+      ) {
+        lastReportedZoomFade = zoomFade;
+        if (onNeuroZoomRef.current) onNeuroZoomRef.current(zoomFade);
+      }
 
       const spotDelta = activeSpotX - spotLight.position.x;
       spotLight.position.x += spotDelta * 0.14;
@@ -4505,6 +5405,14 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
         .filter((h) => h.object.visible);
       if (cabinHits.length > 0) {
         statues[0].breakCabinBlock(cabinHits[0].object, now);
+        scheduleRender();
+        return;
+      }
+      const signHits = raycaster
+        .intersectObjects(statues[0].signMeshes, false)
+        .filter((h) => h.object.parent && h.object.parent.visible);
+      if (signHits.length > 0) {
+        statues[0].breakSign(signHits[0].object, now);
         scheduleRender();
         return;
       }
@@ -4621,11 +5529,84 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       }
     };
 
+    const handleWheel = (e) => {
+      if (activeStatueIdx === 0 && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        neuroZoomTarget = Math.max(
+          0.35,
+          Math.min(1.25, neuroZoomTarget * Math.exp(e.deltaY * 0.006))
+        );
+        scheduleRender();
+      }
+    };
+
+    const handleGestureStart = (e) => {
+      if (activeStatueIdx === 0) {
+        e.preventDefault();
+        gestureStartZoom = neuroZoomTarget;
+      }
+    };
+
+    const handleGestureChange = (e) => {
+      if (activeStatueIdx === 0) {
+        e.preventDefault();
+        neuroZoomTarget = Math.max(
+          0.35,
+          Math.min(1.25, gestureStartZoom / Math.max(0.25, e.scale))
+        );
+        scheduleRender();
+      }
+    };
+
+    const getTouchPinchDist = (touches) =>
+      Math.hypot(
+        touches[0].clientX - touches[1].clientX,
+        touches[0].clientY - touches[1].clientY
+      );
+
+    const handleTouchStart = (e) => {
+      if (activeStatueIdx === 0 && e.touches.length === 2) {
+        e.preventDefault();
+        neuroPointer.down = false;
+        neuroPointer.dragging = false;
+        statues[0].setOrbitDragging(false);
+        pinchStartDist = Math.max(10, getTouchPinchDist(e.touches));
+        pinchStartZoom = neuroZoomTarget;
+      }
+    };
+
+    const handleTouchMove = (e) => {
+      if (activeStatueIdx === 0 && e.touches.length === 2) {
+        e.preventDefault();
+        if (pinchStartDist > 0) {
+          const dist = Math.max(10, getTouchPinchDist(e.touches));
+          neuroZoomTarget = Math.max(
+            0.35,
+            Math.min(1.25, pinchStartZoom * (pinchStartDist / dist))
+          );
+          scheduleRender();
+        }
+      }
+    };
+
+    const handleTouchEnd = (e) => {
+      if (e.touches.length < 2) {
+        pinchStartDist = 0;
+      }
+    };
+
     renderer.domElement.style.cursor = 'pointer';
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('touchstart', handleTouchStart, { passive: false });
+    renderer.domElement.addEventListener('touchmove', handleTouchMove, { passive: false });
+    renderer.domElement.addEventListener('touchend', handleTouchEnd);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('pointercancel', handlePointerUp);
+    window.addEventListener('wheel', handleWheel, { passive: false });
+    window.addEventListener('gesturestart', handleGestureStart, { passive: false });
+    window.addEventListener('gesturechange', handleGestureChange, { passive: false });
+    window.addEventListener('gestureend', handleGestureChange, { passive: false });
 
     const handleResize = () => {
       const w = window.innerWidth;
@@ -4644,9 +5625,16 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       if (rafId !== null) cancelAnimationFrame(rafId);
       scheduleRenderRef.current = null;
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('touchstart', handleTouchStart);
+      renderer.domElement.removeEventListener('touchmove', handleTouchMove);
+      renderer.domElement.removeEventListener('touchend', handleTouchEnd);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('wheel', handleWheel);
+      window.removeEventListener('gesturestart', handleGestureStart);
+      window.removeEventListener('gesturechange', handleGestureChange);
+      window.removeEventListener('gestureend', handleGestureChange);
       window.removeEventListener('resize', handleResize);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
