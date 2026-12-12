@@ -1719,6 +1719,10 @@ function buildNeuroCraftPlayer() {
     tr.regrowAt = idleTime + 15;
   };
 
+  let orbitYaw = 0;
+  let orbitVel = 0;
+  let isOrbitDragging = false;
+
   return {
     root,
     playerRig,
@@ -1726,6 +1730,20 @@ function buildNeuroCraftPlayer() {
     playerProxy,
     cabinMeshes,
     terrainMeshes,
+    setOrbitDragging: (dragging) => {
+      isOrbitDragging = dragging;
+      if (dragging) orbitVel = 0;
+    },
+    orbitBy: (dx) => {
+      const delta = dx * 0.0085;
+      orbitYaw += delta;
+      orbitVel = orbitVel * 0.35 + delta * 0.65;
+    },
+    resetOrbit: () => {
+      orbitYaw = 0;
+      orbitVel = 0;
+      isOrbitDragging = false;
+    },
     getFocusWorldPos: (out) => {
       root.getWorldPosition(_pVec);
       torso.getWorldPosition(out);
@@ -1802,9 +1820,16 @@ function buildNeuroCraftPlayer() {
       tnt.flash.visible = false;
     },
     setPose: (phase, idleTime) => {
-      root.rotation.y = -0.40 + phase * 0.2;
       const aiDt = Math.min(0.05, Math.max(0.001, idleTime - ai.lastTime));
       ai.lastTime = idleTime;
+
+      if (!isOrbitDragging && Math.abs(orbitVel) > 0.0001) {
+        orbitYaw += orbitVel * Math.min(2.5, aiDt * 60);
+        orbitVel *= Math.exp(-7.5 * aiDt);
+      } else if (!isOrbitDragging) {
+        orbitVel = 0;
+      }
+      root.rotation.y = -0.40 + phase * 0.2 + orbitYaw;
 
       torchLight.intensity = 0.4 + Math.sin(idleTime * 11) * 0.04 + Math.cos(idleTime * 17) * 0.03;
       portalLight.intensity = 0.42 + Math.sin(idleTime * 5.2) * 0.08;
@@ -4246,15 +4271,19 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
     let isMobile = width < 900;
+    const applyCameraWithPitch = (pitchOffset = 0) => {
+      const baseCamY = isMobile ? 2.4 : 2.35;
+      const baseCamZ = isMobile ? 10.2 : 7.6;
+      const lookY = isMobile ? 0.2 : 1.05;
+      const dy0 = baseCamY - lookY;
+      const radius = Math.hypot(dy0, baseCamZ);
+      const effElev = Math.atan2(dy0, baseCamZ) + pitchOffset;
+      camera.position.set(0, lookY + Math.sin(effElev) * radius, Math.cos(effElev) * radius);
+      camera.lookAt(0, lookY, 0);
+    };
     const applyCameraLayout = (w) => {
       isMobile = w < 900;
-      if (isMobile) {
-        camera.position.set(0, 2.4, 10.2);
-        camera.lookAt(0, 0.2, 0);
-      } else {
-        camera.position.set(0, 2.35, 7.6);
-        camera.lookAt(0, 1.05, 0);
-      }
+      applyCameraWithPitch(0);
     };
     applyCameraLayout(width);
 
@@ -4337,6 +4366,16 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
     let draggedCube = null;
     let isDrawingLoop = false;
     let loopClickedIdx = -1;
+    let neuroPitch = 0;
+    let neuroPitchTarget = 0;
+    const neuroPointer = {
+      down: false,
+      dragging: false,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+    };
 
     const renderFrame = () => {
       rafId = null;
@@ -4346,6 +4385,7 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       let activeWeight = 0;
       let anyVisible = false;
       let bestIdx = -1;
+      let neuroWeight = 0;
       const halfWindow = 0.105;
 
       statues.forEach((statue, i) => {
@@ -4355,7 +4395,11 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
 
         if (absDist > halfWindow * 1.35) {
           statue.root.visible = false;
-          if (i === 2) {
+          if (i === 0) {
+            statue.resetOrbit();
+            neuroPitch = 0;
+            neuroPitchTarget = 0;
+          } else if (i === 2) {
             voxelStartTime = null;
             statue.resetOffsets();
           } else if (i === 3) {
@@ -4385,6 +4429,7 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
         statue.setPose(entryPhase, idleTime, settleProgress);
 
         const weight = Math.max(0, 1 - absDist / halfWindow);
+        if (i === 0) neuroWeight = weight;
         if (weight > activeWeight) {
           activeWeight = weight;
           activeSpotX = x;
@@ -4393,6 +4438,9 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       });
 
       activeStatueIdx = activeWeight > 0.35 ? bestIdx : -1;
+      if (activeStatueIdx !== 0) neuroPitchTarget *= 0.9;
+      neuroPitch += (neuroPitchTarget - neuroPitch) * 0.18;
+      applyCameraWithPitch(neuroPitch * neuroWeight);
 
       const spotDelta = activeSpotX - spotLight.position.x;
       spotLight.position.x += spotDelta * 0.14;
@@ -4428,49 +4476,61 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     };
 
+    const runNeuroCraftClick = (e) => {
+      const now = clock.getElapsedTime();
+      updatePointerNdc(e);
+      raycaster.setFromCamera(pointerNdc, camera);
+      if (statues[0].playerRig.visible) {
+        const limbHits = raycaster.intersectObjects(statues[0].playerParts, true);
+        if (limbHits.length > 0) {
+          const hit = limbHits[0];
+          const part = hit.object.userData?.part || 'torso';
+          worldPos.copy(hit.point);
+          statues[0].playerRig.worldToLocal(worldPos);
+          statues[0].triggerRagdoll(now, part, worldPos.x);
+          scheduleRender();
+          return;
+        }
+        const proxyHits = raycaster.intersectObjects(statues[0].playerProxy, false);
+        if (proxyHits.length > 0) {
+          worldPos.copy(proxyHits[0].point);
+          statues[0].playerRig.worldToLocal(worldPos);
+          statues[0].triggerRagdoll(now, 'torso', worldPos.x);
+          scheduleRender();
+          return;
+        }
+      }
+      const cabinHits = raycaster
+        .intersectObjects(statues[0].cabinMeshes, false)
+        .filter((h) => h.object.visible);
+      if (cabinHits.length > 0) {
+        statues[0].breakCabinBlock(cabinHits[0].object, now);
+        scheduleRender();
+        return;
+      }
+      const terrainHits = raycaster.intersectObjects(statues[0].terrainMeshes, false);
+      if (terrainHits.length > 0) {
+        worldPos.copy(terrainHits[0].point);
+        statues[0].root.worldToLocal(worldPos);
+        statues[0].dropTNT(worldPos, now);
+        scheduleRender();
+      }
+    };
+
     const handlePointerDown = (e) => {
       if (activeStatueIdx === -1) return;
       const now = clock.getElapsedTime();
       updatePointerNdc(e);
 
       if (activeStatueIdx === 0) {
-        // NeuroCraft: player limbs -> forgiving proxy -> cabin blocks (break) -> terrain (drop TNT)
-        raycaster.setFromCamera(pointerNdc, camera);
-        if (statues[0].playerRig.visible) {
-          const limbHits = raycaster.intersectObjects(statues[0].playerParts, true);
-          if (limbHits.length > 0) {
-            const hit = limbHits[0];
-            const part = hit.object.userData?.part || 'torso';
-            worldPos.copy(hit.point);
-            statues[0].playerRig.worldToLocal(worldPos);
-            statues[0].triggerRagdoll(now, part, worldPos.x);
-            scheduleRender();
-            return;
-          }
-          const proxyHits = raycaster.intersectObjects(statues[0].playerProxy, false);
-          if (proxyHits.length > 0) {
-            worldPos.copy(proxyHits[0].point);
-            statues[0].playerRig.worldToLocal(worldPos);
-            statues[0].triggerRagdoll(now, 'torso', worldPos.x);
-            scheduleRender();
-            return;
-          }
-        }
-        const cabinHits = raycaster
-          .intersectObjects(statues[0].cabinMeshes, false)
-          .filter((h) => h.object.visible);
-        if (cabinHits.length > 0) {
-          statues[0].breakCabinBlock(cabinHits[0].object, now);
-          scheduleRender();
-          return;
-        }
-        const terrainHits = raycaster.intersectObjects(statues[0].terrainMeshes, false);
-        if (terrainHits.length > 0) {
-          worldPos.copy(terrainHits[0].point);
-          statues[0].root.worldToLocal(worldPos);
-          statues[0].dropTNT(worldPos, now);
-          scheduleRender();
-        }
+        // NeuroCraft: drag >= 6px orbits diorama; clean tap triggers ragdoll / block break / TNT
+        neuroPointer.down = true;
+        neuroPointer.dragging = false;
+        neuroPointer.startX = e.clientX;
+        neuroPointer.startY = e.clientY;
+        neuroPointer.lastX = e.clientX;
+        neuroPointer.lastY = e.clientY;
+        renderer.domElement.style.touchAction = 'none';
       } else if (activeStatueIdx === 1) {
         // VHDE: click D-pad buttons or slide switches -> control 7SD & LEDs
         raycaster.setFromCamera(pointerNdc, camera);
@@ -4510,7 +4570,24 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
     };
 
     const handlePointerMove = (e) => {
-      if (isDrawingLoop && activeStatueIdx === 3) {
+      if (neuroPointer.down && activeStatueIdx === 0) {
+        const dx = e.clientX - neuroPointer.lastX;
+        const dy = e.clientY - neuroPointer.lastY;
+        const moved = Math.hypot(e.clientX - neuroPointer.startX, e.clientY - neuroPointer.startY);
+        if (!neuroPointer.dragging && moved >= 6) {
+          neuroPointer.dragging = true;
+          statues[0].setOrbitDragging(true);
+          renderer.domElement.style.cursor = 'grabbing';
+        }
+        if (neuroPointer.dragging) {
+          statues[0].orbitBy(dx);
+          const maxPitch = isMobile ? 0.45 : 0.58;
+          neuroPitchTarget = Math.max(-0.08, Math.min(maxPitch, neuroPitchTarget + dy * 0.005));
+          neuroPointer.lastX = e.clientX;
+          neuroPointer.lastY = e.clientY;
+          scheduleRender();
+        }
+      } else if (isDrawingLoop && activeStatueIdx === 3) {
         updatePointerNdc(e);
         raycaster.setFromCamera(pointerNdc, camera);
         floorPlane.constant = isMobile ? -0.85 : 0;
@@ -4522,8 +4599,19 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       }
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (e) => {
       renderer.domElement.style.touchAction = 'pan-y';
+      if (neuroPointer.down) {
+        const wasDragging = neuroPointer.dragging;
+        neuroPointer.down = false;
+        neuroPointer.dragging = false;
+        statues[0].setOrbitDragging(false);
+        renderer.domElement.style.cursor = 'pointer';
+        if (!wasDragging && e && e.type !== 'pointercancel' && activeStatueIdx === 0) {
+          runNeuroCraftClick(e);
+        }
+        scheduleRender();
+      }
       if (isDrawingLoop) {
         isDrawingLoop = false;
         statues[3].finishPath(clock.getElapsedTime(), loopClickedIdx);
@@ -4537,6 +4625,7 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
 
     const handleResize = () => {
       const w = window.innerWidth;
@@ -4557,6 +4646,7 @@ function StageCanvas({ scrollProgress, loopZooAnimals = [] }) {
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
       window.removeEventListener('resize', handleResize);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {

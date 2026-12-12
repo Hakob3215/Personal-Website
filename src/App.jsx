@@ -27,7 +27,7 @@ const PROJECT_SCENES = [
     tech: ['TypeScript', 'Node.js', 'Python', 'PyTorch'],
     link: 'https://github.com/Hakob3215/NeuroCraft',
     linkLabel: 'View on GitHub',
-    hint: 'Interactive · Click around the diorama',
+    hint: 'Interactive · Click or drag the diorama',
     description: [
       'Built an autonomous Minecraft agent pairing a small language model (SLM) for task planning with a PyTorch neural network for real-time 20 Hz motor and camera control.',
       'Implemented UDP LAN discovery, a deterministic reflex loop for combat and hazards, and a sandboxed tool runner that dynamically generates and loads new skills at runtime.'
